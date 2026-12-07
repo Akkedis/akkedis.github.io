@@ -71,6 +71,7 @@
         '<input type="range" min="0" max="1" step="0.05" title="Opacity">' +
         '<div class="li-btns">' + (isRaster ? '' : '<button data-a="edit">Control points (' + rec.gcps.length + ')</button>') + '<button data-a="zoom">Zoom</button><button data-a="col" title="Brightness, contrast, saturation and colour balance">Colours</button>' +
         (isRaster ? '' : '<button data-a="tif" title="Save the corrected map as a GeoTIFF: opens in this planner on any device, and in QGIS, Avenza and other map apps">Download GeoTIFF</button>' +
+                         '<button data-a="jpg" title="A normal JPEG of the corrected map (opens in any photo viewer) plus a world file and projection file in a ZIP, so map apps can place it">Download JPEG + world file</button>' +
                          '<button data-a="export" title="Save just the control points as a small file (you also need the original image to use them)">Export points</button>') + '<button data-a="del">Delete</button></div>';
       li.querySelector('.name').textContent = rec.name;
       li.title = rec.name;
@@ -99,6 +100,24 @@
         if (isRaster) { if (rec.raster) map.fitBounds(L.latLngBounds(rec.raster.cornerLatLngs)); return; }
         if (!rec.fit) { P.toast('Add at least 2 control points first.'); return; }
         map.fitBounds(L.latLngBounds([rec.fit.T(0, 0), rec.fit.T(rec.w, 0), rec.fit.T(0, rec.h), rec.fit.T(rec.w, rec.h)]));
+      };
+      if (!isRaster) li.querySelector('[data-a=jpg]').onclick = function () {
+        var btn = this;
+        if (!rec.fit) { P.toast('Add at least 2 control points first.'); return; }
+        if (btn.disabled) return;
+        btn.disabled = true; btn.textContent = 'Saving\u2026';
+        var base = rec.name.replace(/\.[^.]+$/, '') + '_georef';
+        Promise.resolve(rec.bmp || createImageBitmap(rec.blob)).then(function (img) {
+          if (!img) throw new Error('the image could not be opened');
+          return Warp.exportJpegWorld(img, rec.w, rec.h, rec.fit, { name: base });
+        }).then(function (blob) {
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob); a.download = base + '.zip';
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+          P.toast('Saved ' + a.download + ' (' + (blob.size / 1048576).toFixed(1) + ' MB): unzip it, the JPEG opens anywhere; keep the .jgw and .prj next to it for map apps.', 8000);
+        }).catch(function (e) { P.toast('Could not save: ' + e.message, 6000); })
+          .then(function () { btn.disabled = false; btn.textContent = 'Download JPEG + world file'; });
       };
       if (!isRaster) li.querySelector('[data-a=tif]').onclick = function () {
         var btn = this;

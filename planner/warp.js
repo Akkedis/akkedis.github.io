@@ -329,6 +329,73 @@
     })(i);
     return chain.then(function () { return writeTiff(W, H, TS, tiles, mPerPx, X0, Y0); });
   }
+  /**
+   * exportJpegWorld(img, w, h, fit, opts) -> Promise<Blob> (a ZIP)
+   * A plain north-up JPEG of the corrected map (opens in any photo viewer) with a world file (.jgw) and
+   * projection file (.prj, Web Mercator) so GIS and map apps can place it.
+   */
+  function exportJpegWorld(img, w, h, f, opts) {
+    opts = opts || {};
+    var R = 6378137, WORLD = 2 * Math.PI * R;
+    var mesh = new MeshLayer(img, w, h).setFit(f)._mesh;
+    var c0 = CRS.latLngToPoint(f.T(w / 2 - 50, h / 2), 0), c1 = CRS.latLngToPoint(f.T(w / 2 + 50, h / 2), 0);
+    var sc = 100 / c0.distanceTo(c1);
+    var xs = mesh.pts.map(function (p) { return p.x; }), ys = mesh.pts.map(function (p) { return p.y; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var W = Math.ceil((x1 - x0) * sc), H = Math.ceil((y1 - y0) * sc);
+    // one canvas: keep within what browsers allow (16384 px a side, ~100 million pixels)
+    var k = Math.min(1, 16384 / W, 16384 / H, Math.sqrt((opts.maxPixels || 100e6) / (W * H)));
+    sc *= k; W = Math.ceil((x1 - x0) * sc); H = Math.ceil((y1 - y0) * sc);
+    var cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+    var g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, H);
+    drawRegion(mesh, g, pyramid(img), sc, x0 * sc, y0 * sc, W, H);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    var mPerPx = WORLD / 256 / sc, X0 = x0 / 256 * WORLD - WORLD / 2, Y0 = WORLD / 2 - y0 / 256 * WORLD;
+    var base = (opts.name || 'map').replace(/[^\w\- .]+/g, '_');
+    var jgw = [mPerPx, 0, 0, -mPerPx, X0 + mPerPx / 2, Y0 - mPerPx / 2].map(function (v) { return v.toFixed(10); }).join('\r\n') + '\r\n';
+    var prj = 'PROJCS["WGS_1984_Web_Mercator_Auxiliary_Sphere",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],' +
+      'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Mercator_Auxiliary_Sphere"],PARAMETER["False_Easting",0.0],' +
+      'PARAMETER["False_Northing",0.0],PARAMETER["Central_Meridian",0.0],PARAMETER["Standard_Parallel_1",0.0],PARAMETER["Auxiliary_Sphere_Type",0.0],UNIT["Meter",1.0]]';
+    return new Promise(function (res, rej) { cv.toBlob(function (b) { b ? res(b) : rej(new Error('the image is too large for this browser')); }, 'image/jpeg', opts.quality || 0.9); })
+      .then(function (b) { return b.arrayBuffer(); })
+      .then(function (jpg) {
+        var enc = new TextEncoder();
+        // GDAL / QGIS read the coordinate system from .aux.xml; ArcGIS and others from .prj
+        var aux = '<PAMDataset>\n  <SRS>' + prj.replace(/"/g, '&quot;') + '</SRS>\n</PAMDataset>\n';
+        return zipStore([[base + '.jpg', new Uint8Array(jpg)], [base + '.jgw', enc.encode(jgw)], [base + '.prj', enc.encode(prj)],
+                         [base + '.jpg.aux.xml', enc.encode(aux)]]);
+      });
+  }
+  /** Minimal ZIP writer (stored, no compression; JPEG is already compressed). */
+  var CRC_TABLE = (function () {
+    var t = new Uint32Array(256);
+    for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(d) { var c = 0xFFFFFFFF; for (var i = 0; i < d.length; i++) c = CRC_TABLE[(c ^ d[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+  function zipStore(files) {
+    var parts = [], central = [], offset = 0, enc = new TextEncoder();
+    files.forEach(function (f) {
+      var name = enc.encode(f[0]), data = f[1], crc = crc32(data);
+      var lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+      lh.setUint32(14, crc, true); lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true);
+      parts.push(lh.buffer, name, data);
+      var ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+      ch.setUint32(16, crc, true); ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true);
+      ch.setUint32(42, offset, true);
+      central.push(ch.buffer, name);
+      offset += 30 + name.length + data.length;
+    });
+    var cdSize = central.reduce(function (s2, b) { return s2 + b.byteLength; }, 0);
+    var end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    return new Blob(parts.concat(central, [end.buffer]), { type: 'application/zip' });
+  }
+
   /** JPEG sampling factors of the first colour component, from a JPEG's SOF marker (browsers usually use 2x2). */
   function jpegSampling(d) {
     for (var i = 2; i < d.length - 10; ) {
@@ -407,5 +474,5 @@
     g.restore();
   }
 
-  window.Warp = { fit: fit, MeshLayer: MeshLayer, ImageLayer: ImageLayer, METHODS: METHODS, exportGeoTiff: exportGeoTiff };
+  window.Warp = { fit: fit, MeshLayer: MeshLayer, ImageLayer: ImageLayer, METHODS: METHODS, exportGeoTiff: exportGeoTiff, exportJpegWorld: exportJpegWorld };
 })();
