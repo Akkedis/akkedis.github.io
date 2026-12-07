@@ -191,6 +191,55 @@
     };
   }
 
+  // ---------------------------------------------------------------- image pyramid (smaller copies for zoomed-out views)
+  /** levels: [{f:1, img}, {f:2, img}, {f:4, img}, ...] down to ~512 px; built once per image. */
+  function pyramid(img) {
+    if (img._pyr) return img._pyr;
+    var levels = [{ f: 1, img: img }], cur = img, f = 1;
+    while (Math.max(cur.width, cur.height) > 1024) {
+      var c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(cur.width / 2)); c.height = Math.max(1, Math.round(cur.height / 2));
+      var g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(cur, 0, 0, c.width, c.height);
+      f *= 2; levels.push({ f: f, img: c }); cur = c;
+    }
+    img._pyr = levels;
+    return levels;
+  }
+  /** The coarsest level that is still at least as sharp as needed (srcPerScreen = source pixels per screen pixel). */
+  function pickLevel(levels, srcPerScreen) {
+    var best = levels[0];
+    levels.forEach(function (l) { if (l.f <= srcPerScreen * 1.0001) best = l; });
+    return best;
+  }
+  /** Plain (unwarped) image in a CRS.Simple map, drawn as tiles from the pyramid: smooth zooming of large scans. */
+  var ImageLayer = L.GridLayer.extend({
+    options: { tileSize: 256, maxZoom: 6, minZoom: -10, updateWhenIdle: false, keepBuffer: 1 },
+    initialize: function (image, w, h, options) {
+      L.setOptions(this, options);
+      this._img = image; this._w = w; this._h = h;
+      this.options.bounds = L.latLngBounds([-h, 0], [0, w]);
+    },
+    createTile: function (coords, done) {
+      var tile = document.createElement('canvas'), ts = this.getTileSize(), self = this;
+      tile.width = ts.x; tile.height = ts.y;
+      Promise.resolve(this._img).then(function (img) {
+        if (img) {
+          var scale = Math.pow(2, coords.z), u0 = coords.x * ts.x / scale, v0 = coords.y * ts.y / scale, span = ts.x / scale;
+          var lv = pickLevel(pyramid(img), 1 / scale), g = tile.getContext('2d');
+          // past full size, show crisp pixels (easier to click a point exactly) instead of a blur
+          g.imageSmoothingEnabled = scale <= 1.5; g.imageSmoothingQuality = 'high';
+          var su = u0 / lv.f, sv = v0 / lv.f, sw = span / lv.f, sh = ts.y / scale / lv.f;
+          // clip the source rectangle to the image and draw the matching part of the tile
+          var cu0 = Math.max(0, su), cv0 = Math.max(0, sv), cu1 = Math.min(lv.img.width, su + sw), cv1 = Math.min(lv.img.height, sv + sh);
+          if (cu1 > cu0 && cv1 > cv0)
+            g.drawImage(lv.img, cu0, cv0, cu1 - cu0, cv1 - cv0, (cu0 - su) / sw * ts.x, (cv0 - sv) / sh * ts.y, (cu1 - cu0) / sw * ts.x, (cv1 - cv0) / sh * ts.y);
+        }
+        done(null, tile);
+      }, function (e) { done(e, tile); });
+      return tile;
+    }
+  });
+
   // ---------------------------------------------------------------- the warped image layer
   var MeshLayer = L.GridLayer.extend({
     options: { tileSize: 256, pane: 'georefPane', maxZoom: 22, updateWhenIdle: false, keepBuffer: 1 },
@@ -221,17 +270,117 @@
       return tile;
     },
     _drawTile: function (g, img, coords, ts) {
-      var m = this._mesh, sc = Math.pow(2, coords.z), ox = coords.x * ts.x, oy = coords.y * ts.y;
-      var P = m.pts.map(function (p) { return { u: p.u, v: p.v, x: p.x * sc - ox, y: p.y * sc - oy }; });
-      g.imageSmoothingQuality = 'high';
-      for (var j = 0; j < m.ny; j++) for (var i = 0; i < m.nx; i++) {
-        var a = P[j * (m.nx + 1) + i], b = P[j * (m.nx + 1) + i + 1], c = P[(j + 1) * (m.nx + 1) + i + 1], d = P[(j + 1) * (m.nx + 1) + i];
-        var minx = Math.min(a.x, b.x, c.x, d.x), maxx = Math.max(a.x, b.x, c.x, d.x), miny = Math.min(a.y, b.y, c.y, d.y), maxy = Math.max(a.y, b.y, c.y, d.y);
-        if (maxx < 0 || maxy < 0 || minx > ts.x || miny > ts.y) continue;
-        drawTriangle(g, img, a, b, c); drawTriangle(g, img, a, c, d);
-      }
+      drawRegion(this._mesh, g, pyramid(img), Math.pow(2, coords.z), coords.x * ts.x, coords.y * ts.y, ts.x, ts.y);
     }
   });
+  /** Draw the warped image into a canvas region: world (zoom 0) coordinates scaled by sc, offset by ox/oy. */
+  function drawRegion(m, g, levels, sc, ox, oy, w, h) {
+    // pick the pyramid level from how many source pixels fall on one output pixel
+    var a0 = m.pts[0], a1 = m.pts[1];
+    var srcPerOut = Math.abs(a1.u - a0.u) / (Math.hypot(a1.x - a0.x, a1.y - a0.y) * sc || 1);
+    var lv = pickLevel(levels, srcPerOut), img = lv.img, f = lv.f;
+    var P = m.pts.map(function (p) { return { u: p.u / f, v: p.v / f, x: p.x * sc - ox, y: p.y * sc - oy }; });
+    g.imageSmoothingQuality = 'high';
+    for (var j = 0; j < m.ny; j++) for (var i = 0; i < m.nx; i++) {
+      var a = P[j * (m.nx + 1) + i], b = P[j * (m.nx + 1) + i + 1], c = P[(j + 1) * (m.nx + 1) + i + 1], d = P[(j + 1) * (m.nx + 1) + i];
+      var minx = Math.min(a.x, b.x, c.x, d.x), maxx = Math.max(a.x, b.x, c.x, d.x), miny = Math.min(a.y, b.y, c.y, d.y), maxy = Math.max(a.y, b.y, c.y, d.y);
+      if (maxx < 0 || maxy < 0 || minx > w || miny > h) continue;
+      drawTriangle(g, img, a, b, c); drawTriangle(g, img, a, c, d);
+    }
+  }
+
+  // ---------------------------------------------------------------- export as a GeoTIFF (Web Mercator, north up)
+  /**
+   * exportGeoTiff(img, w, h, fit, opts) -> Promise<Blob>
+   * Renders the warped map at about the scan's own resolution into 512 px JPEG tiles and writes a tiled GeoTIFF
+   * (EPSG:3857). The correction is baked into the pixels, so any GIS or map app can read it.
+   */
+  function exportGeoTiff(img, w, h, f, opts) {
+    opts = opts || {};
+    var R = 6378137, WORLD = 2 * Math.PI * R;     // metres across the zoom-0 world (256 px)
+    var mesh = new MeshLayer(img, w, h).setFit(f)._mesh;
+    // native resolution: world units per source pixel, measured across the middle of the image
+    var c0 = CRS.latLngToPoint(f.T(w / 2 - 50, h / 2), 0), c1 = CRS.latLngToPoint(f.T(w / 2 + 50, h / 2), 0);
+    var unitsPerPx = c0.distanceTo(c1) / 100;
+    var xs = mesh.pts.map(function (p) { return p.x; }), ys = mesh.pts.map(function (p) { return p.y; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var sc = 1 / unitsPerPx, W = Math.ceil((x1 - x0) * sc), H = Math.ceil((y1 - y0) * sc);
+    var maxPx = opts.maxPixels || 150e6;
+    if (W * H > maxPx) { var k = Math.sqrt(maxPx / (W * H)); sc *= k; W = Math.ceil(W * k); H = Math.ceil(H * k); }
+    var TS = 512, across = Math.ceil(W / TS), down = Math.ceil(H / TS), tiles = [], n = across * down, done = 0;
+    var cv = document.createElement('canvas'); cv.width = cv.height = TS;
+    var g = cv.getContext('2d');
+    var mPerPx = WORLD / 256 / sc, X0 = x0 / 256 * WORLD - WORLD / 2, Y0 = WORLD / 2 - y0 / 256 * WORLD;
+    function tileBlob(i) {
+      var tx = i % across, ty = Math.floor(i / across);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.fillStyle = '#fff'; g.fillRect(0, 0, TS, TS);
+      drawRegion(mesh, g, pyramid(img), sc, x0 * sc + tx * TS, y0 * sc + ty * TS, TS, TS);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      return new Promise(function (res) { cv.toBlob(res, 'image/jpeg', opts.quality || 0.9); })
+        .then(function (b) { return b.arrayBuffer(); });
+    }
+    var chain = Promise.resolve();
+    for (var i = 0; i < n; i++) (function (i) {
+      chain = chain.then(function () { return tileBlob(i); }).then(function (buf) {
+        tiles.push(new Uint8Array(buf)); done++;
+        if (opts.progress && (done % 8 === 0 || done === n)) opts.progress(done / n);
+      });
+    })(i);
+    return chain.then(function () { return writeTiff(W, H, TS, tiles, mPerPx, X0, Y0); });
+  }
+  /** JPEG sampling factors of the first colour component, from a JPEG's SOF marker (browsers usually use 2x2). */
+  function jpegSampling(d) {
+    for (var i = 2; i < d.length - 10; ) {
+      if (d[i] !== 0xFF) { i++; continue; }
+      var m = d[i + 1], len = (d[i + 2] << 8) | d[i + 3];
+      if (m >= 0xC0 && m <= 0xC2) { var hv = d[i + 11]; return [hv >> 4, hv & 15]; }
+      if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue; }
+      i += 2 + len;
+    }
+    return [2, 2];
+  }
+  /** Minimal tiled GeoTIFF writer: JPEG tiles (each a complete JPEG), YCbCr, EPSG:3857. */
+  function writeTiff(W, H, TS, tiles, mPerPx, X0, Y0) {
+    var samp = jpegSampling(tiles[0]);
+    var entries = [];   // [tag, type, values]
+    var SHORT = 3, LONG = 4, DOUBLE = 12;
+    var geoKeys = [1, 1, 0, 4, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 3857, 3076, 0, 1, 9001];
+    entries.push([256, LONG, [W]], [257, LONG, [H]], [258, SHORT, [8, 8, 8]], [259, SHORT, [7]], [262, SHORT, [6]],
+                 [277, SHORT, [3]], [284, SHORT, [1]], [322, SHORT, [TS]], [323, SHORT, [TS]],
+                 [324, LONG, tiles.map(function () { return 0; })], [325, LONG, tiles.map(function (t) { return t.length; })],
+                 [339, SHORT, [1, 1, 1]], [530, SHORT, samp],
+                 [33550, DOUBLE, [mPerPx, mPerPx, 0]], [33922, DOUBLE, [0, 0, 0, X0, Y0, 0]], [34735, SHORT, geoKeys]);
+    entries.sort(function (a, b) { return a[0] - b[0]; });
+    var size = { 3: 2, 4: 4, 12: 8 };
+    var ifdOff = 8, ifdLen = 2 + entries.length * 12 + 4, extra = ifdOff + ifdLen;
+    var layout = entries.map(function (e) {
+      var bytes = size[e[1]] * e[2].length, at = bytes > 4 ? extra : -1;
+      if (bytes > 4) { extra += bytes; if (extra % 2) extra++; }
+      return { e: e, bytes: bytes, at: at };
+    });
+    var dataStart = extra, offs = [], o = dataStart;
+    tiles.forEach(function (t) { offs.push(o); o += t.length; });
+    layout.forEach(function (l) { if (l.e[0] === 324) l.e[2] = offs; });
+    var head = new ArrayBuffer(dataStart), dv = new DataView(head);
+    dv.setUint16(0, 0x4949); dv.setUint16(2, 42, true); dv.setUint32(4, ifdOff, true);
+    dv.setUint16(ifdOff, entries.length, true);
+    function put(pos, type, vals) {
+      vals.forEach(function (v, i) {
+        if (type === SHORT) dv.setUint16(pos + 2 * i, v, true);
+        else if (type === LONG) dv.setUint32(pos + 4 * i, v, true);
+        else dv.setFloat64(pos + 8 * i, v, true);
+      });
+    }
+    layout.forEach(function (l, k) {
+      var p = ifdOff + 2 + k * 12;
+      dv.setUint16(p, l.e[0], true); dv.setUint16(p + 2, l.e[1], true); dv.setUint32(p + 4, l.e[2].length, true);
+      if (l.at < 0) put(p + 8, l.e[1], l.e[2]); else { dv.setUint32(p + 8, l.at, true); put(l.at, l.e[1], l.e[2]); }
+    });
+    dv.setUint32(ifdOff + 2 + entries.length * 12, 0, true);
+    return new Blob([head].concat(tiles), { type: 'image/tiff' });
+  }
+
   /** Draw the part of img inside source triangle (s0,s1,s2) onto destination triangle (same points, x/y). */
   function drawTriangle(g, img, p0, p1, p2) {
     var det = (p1.u - p0.u) * (p2.v - p0.v) - (p2.u - p0.u) * (p1.v - p0.v);
@@ -258,5 +407,5 @@
     g.restore();
   }
 
-  window.Warp = { fit: fit, MeshLayer: MeshLayer, METHODS: METHODS };
+  window.Warp = { fit: fit, MeshLayer: MeshLayer, ImageLayer: ImageLayer, METHODS: METHODS, exportGeoTiff: exportGeoTiff };
 })();
