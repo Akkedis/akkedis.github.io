@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Route planner</title>
+  <link rel="icon" href="favicon.ico" type="image/x-icon">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="planner/planner.css">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.1/Leaflet.ImageOverlay.Rotated.js"></script>
+  <script src="https://unpkg.com/@tmcw/togeojson@5.8.1/dist/togeojson.umd.js"></script>
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="sb-head">
+      <strong>Route planner</strong>
+      <button id="sb-toggle" class="icon-btn" title="Hide panel">&#x2039;</button>
+    </div>
+
+    <section>
+      <h3>Plan</h3>
+      <div class="hint" style="margin-top:0">Clicking the map adds to the end of the line:</div>
+      <div class="modes" role="group" aria-label="What a click on the map does">
+        <button data-mode="route"    title="Each click adds a section routed along OSM paths (R). Hold Shift for a straight section.">&#x1F9ED; Route</button>
+        <button data-mode="straight" title="Each click adds a straight section (S). Hold Shift for a routed section.">&#x270F;&#xFE0F; Straight</button>
+        <button data-mode="off"      title="Clicks on the map add nothing; you can still drag and edit the line (O)">&#x270B; Off</button>
+      </div>
+      <label class="row">Routing
+        <select id="profile">
+          <option value="hiking-mountain">Hiking &ndash; mountain</option>
+          <option value="shortest">Any path / track / road (shortest)</option>
+          <option value="trekking">Trekking bike</option>
+          <option value="mtb">Mountain bike</option>
+          <option value="car-fast">Car</option>
+        </select>
+      </label>
+      <div class="btns">
+        <button id="undo" title="Undo (Ctrl+Z)">&#x21B6; Undo</button>
+        <button id="redo" title="Redo (Ctrl+Y)">&#x21B7; Redo</button>
+        <button id="reverse" title="Reverse direction">&#x21C4; Reverse</button>
+        <button id="clear" title="Clear the plan">&#x2715; Clear</button>
+      </div>
+      <div class="btns">
+        <label class="btn" title="Open a GPX, KML or GeoJSON file">&#x1F4C2; Import<input id="import" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label>
+        <button id="export" title="Download the plan as GPX">&#x1F4BE; Export GPX</button>
+      </div>
+      <label class="row">Name <input id="plan-name" type="text" placeholder="My route"></label>
+      <label class="row" style="justify-content:flex-start" title="Inside the City of Cape Town, refine heights with the City's 2025 LiDAR terrain model (2 m, ground only). About 2 points per second the first time; cached afterwards.">
+        <input id="use-lidar" type="checkbox" checked> Use Cape Town LiDAR heights where available</label>
+
+      <div id="stats" class="stats"></div>
+      <p id="hint" class="hint"></p>
+    </section>
+
+    <section id="ref-section" hidden>
+      <h3>Reference tracks</h3>
+      <ul id="ref-list" class="list"></ul>
+    </section>
+
+    <section>
+      <h3>Imagery</h3>
+      <label class="row">City of Cape Town
+        <select id="coct-year"></select>
+      </label>
+      <label class="row">Esri Wayback
+        <select id="wayback"><option>Loading&hellip;</option></select>
+      </label>
+      <button id="dates-tool" title="Click the map to see when Esri and Bing imagery there was captured">&#x1F4C5; Imagery dates here&hellip;</button>
+      <p class="hint">Choose the layer itself in the layer menu (top right). The year pickers change what those layers show.</p>
+    </section>
+
+    <section>
+      <h3>My scanned maps</h3>
+      <p class="hint">Georeference a scan or photo of a paper map (e.g. Slingsby). Images stay in this browser only; nothing is uploaded.</p>
+      <div class="btns">
+        <label class="btn">&#x2795; Add map image<input id="gr-add" type="file" accept="image/*" hidden></label>
+        <label class="btn" title="Load control points saved with Export">&#x1F4E5; Import points<input id="gr-import" type="file" accept=".json" hidden></label>
+      </div>
+      <ul id="gr-list" class="list"></ul>
+    </section>
+
+    <footer class="hint">
+      Routing: <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a> on OpenStreetMap data.
+      Elevation: <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">AWS Terrain Tiles</a> (SRTM, ~30&nbsp;m); inside Cape Town, City of Cape Town LiDAR 2025 (2&nbsp;m).
+      <a href="index.html">&larr; Original map</a>
+    </footer>
+  </aside>
+
+  <main id="main">
+    <div id="map"></div>
+    <div id="readout"></div>
+    <div id="toast" hidden></div>
+    <section id="profile-panel" class="collapsed">
+      <div class="pp-head">
+        <button id="pp-toggle" class="icon-btn" title="Show / hide the elevation profile">&#x25B4;</button>
+        <span id="pp-title">Elevation profile</span>
+        <span id="pp-sel"></span>
+        <span class="legend">
+          <i style="background:#7cb342"></i>&lt;5%
+          <i style="background:#fdd835"></i>5&ndash;15%
+          <i style="background:#fb8c00"></i>15&ndash;25%
+          <i style="background:#e53935"></i>25&ndash;40%
+          <i style="background:#6a1b9a"></i>&gt;40%
+        </span>
+      </div>
+      <div id="chart"></div>
+    </section>
+  </main>
+</div>
+
+<!-- Georeferencing workspace -->
+<div id="gr-panel" hidden>
+  <div class="gr-head">
+    <strong id="gr-title">Georeference</strong>
+    <button id="gr-close" class="icon-btn" title="Close">&#x2715;</button>
+  </div>
+  <div id="gr-image"></div>
+  <div class="gr-tools">
+    <p id="gr-step" class="hint"></p>
+    <div class="btns">
+      <input id="gr-coord" type="text" placeholder="or type: -33.9575, 18.4033  or  33&deg;57'27&quot;S 18&deg;24'12&quot;E">
+      <button id="gr-coord-go">Set</button>
+    </div>
+    <table id="gr-table"><thead><tr><th>#</th><th>Map position</th><th>Error</th><th></th></tr></thead><tbody></tbody></table>
+    <p id="gr-rms" class="hint"></p>
+    <label class="row">Opacity <input id="gr-opacity" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+  </div>
+</div>
+
+<script src="planner/planner.js"></script>
+<script src="planner/georef.js"></script>
+</body>
+</html>

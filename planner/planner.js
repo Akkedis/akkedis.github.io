@@ -1,0 +1,1004 @@
+/* Route planner: drawing, OSM routing (BRouter), elevation profile and stats.
+   Plain browser JS, no build step. Exposes window.Planner for georef.js. */
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var STORE = 'planner.v1';
+  var saved = {};
+  try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { saved = {}; }
+  var ready = false;
+  function persist() {
+    if (!ready) return;
+    saved.pts = pts;
+    saved.name = $('plan-name').value;
+    saved.profile = $('profile').value;
+    saved.view = { c: map.getCenter(), z: map.getZoom() };
+    saved.refs = refs.map(function (r) { return { name: r.name, pts: r.pts }; });
+    try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (e) { /* storage full */ }
+  }
+
+  // ======================================================================
+  //  Map and layers
+  // ======================================================================
+  var map = L.map('map', { zoomControl: true, maxZoom: 22 });
+  if (saved.view) map.setView(saved.view.c, saved.view.z);
+  else map.setView([-33.8596, 19.1826], 12);
+
+  map.createPane('georefPane').style.zIndex = 350;   // scanned maps: above base tiles, below lines
+
+  var NGI_ATTR = 'State Copyright &copy; <a href="http://www.ngi.gov.za/">CD:NGI</a>';
+  var OSM_ATTR = '&copy; <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+  var ESRI_ATTR = 'Imagery &copy; Esri, Maxar, Earthstar Geographics and the GIS user community';
+  var COCT_URL = 'https://cityimg.capetown.gov.za/erdas-iws/ogc/wms/GeoSpatial%20Datasets';
+  var COCT_BOUNDS = L.latLngBounds([-34.37, 18.29], [-33.46, 19.09]);
+
+  var esriImagery = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    attribution: ESRI_ATTR, maxZoom: 22, maxNativeZoom: 19 });
+  var wayback = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    attribution: ESRI_ATTR + ' (Wayback archive)', maxZoom: 22, maxNativeZoom: 19 });
+  var coct = L.tileLayer.wms(COCT_URL, {
+    layers: 'Aerial Imagery_Aerial Imagery 2026Jan', format: 'image/jpeg', version: '1.3.0',
+    tileSize: 512, maxZoom: 22, bounds: COCT_BOUNDS,
+    attribution: 'Aerial imagery &copy; <a href="https://citymaps.capetown.gov.za/">City of Cape Town</a>' });
+
+  var baseMaps = {
+    'Open Street Map': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: OSM_ATTR, maxZoom: 22, maxNativeZoom: 19 }),
+    'OpenTopoMap (contours)': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+      attribution: OSM_ATTR + ', SRTM | Style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)', maxZoom: 22, maxNativeZoom: 17 }),
+    'CD:NGI 50k Topo': L.tileLayer('https://htonl.dev.openstreetmap.org/ngi-tiles/tiles/50k/{z}/{x}/{-y}.png', { attribution: NGI_ATTR, minZoom: 4, maxZoom: 22, maxNativeZoom: 15 }),
+    'CD:NGI 250k Topo': L.tileLayer('https://htonl.dev.openstreetmap.org/ngi-tiles/tiles/250k/{z}/{x}/{-y}.png', { attribution: NGI_ATTR, minZoom: 4, maxZoom: 22, maxNativeZoom: 12 }),
+    'City of Cape Town aerial': coct,
+    'Esri World Imagery (latest)': esriImagery,
+    'Esri Wayback (pick date)': wayback,
+    'Google Satellite': L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+      subdomains: ['mt0', 'mt1', 'mt2', 'mt3'], maxZoom: 22, maxNativeZoom: 20, attribution: 'Imagery &copy; Google' }),
+    'Bing Aerial': bingLayer(),
+    'CD:NGI Aerial': L.tileLayer('https://{s}.aerial.openstreetmap.org.za/ngi-aerial/{z}/{x}/{y}.jpg', {
+      attribution: NGI_ATTR, minZoom: 1, maxZoom: 22, maxNativeZoom: 19 })
+  };
+
+  var overlays = {
+    'Hiking routes (Waymarked Trails)': L.tileLayer('https://tile.waymarkedtrails.org/hiking/{z}/{x}/{y}.png', {
+      attribution: '<a href="https://hiking.waymarkedtrails.org">Waymarked Trails</a>', maxZoom: 22, maxNativeZoom: 18 }),
+    'Hillshade (Esri, worldwide)': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Hillshade &copy; Esri', maxZoom: 22, maxNativeZoom: 16, opacity: 0.5, className: 'blend-multiply' }),
+    'LiDAR hillshade 2 m (Cape Town)': L.tileLayer.wms(COCT_URL, {
+      layers: 'Backdrops_CityMap Viewer_Hillshade_2m', format: 'image/png', version: '1.3.0', tileSize: 512,
+      maxZoom: 22, bounds: COCT_BOUNDS, opacity: 0.6, className: 'blend-multiply',
+      attribution: 'Hillshade &copy; City of Cape Town' })
+  };
+
+  var baseName = saved.base && baseMaps[saved.base] ? saved.base : 'Open Street Map';
+  baseMaps[baseName].addTo(map);
+  var layerControl = L.control.layers(baseMaps, overlays).addTo(map);
+  map.on('baselayerchange', function (e) { saved.base = e.name; persist(); });
+  L.control.scale({ imperial: false, maxWidth: 200 }).addTo(map);
+
+  // 1:50k / 1:250k sheet indexes from the same repository
+  [['sheet50k.json', '1:50k sheet index'], ['sheet250k.json', '1:250k sheet index']].forEach(function (s) {
+    fetch(s[0]).then(function (r) { return r.json(); }).then(function (data) {
+      layerControl.addOverlay(L.geoJson(data, {
+        style: { color: 'black', weight: 2, fillOpacity: 0 },
+        onEachFeature: function (f, layer) {
+          var p = f.properties || {};
+          layer.bindPopup('Sheet No: ' + (p.s || '?') + '<br>Edition: ' + (p.e || '?') + '<br>Year: ' + (p.y || '?'));
+        }
+      }), s[1]);
+    }).catch(function () { /* optional layer */ });
+  });
+
+  // Bing aerial uses quadkeys rather than x/y/z
+  function bingLayer() {
+    var BingLayer = L.TileLayer.extend({
+      getTileUrl: function (c) {
+        var q = '';
+        for (var i = c.z; i > 0; i--) {
+          var d = 0, m = 1 << (i - 1);
+          if (c.x & m) d += 1;
+          if (c.y & m) d += 2;
+          q += d;
+        }
+        return 'https://ecn.t' + ((c.x + c.y) % 4) + '.tiles.virtualearth.net/tiles/a' + q + '.jpeg?g=1';
+      }
+    });
+    return new BingLayer('', { maxZoom: 22, maxNativeZoom: 19, attribution: 'Imagery &copy; Microsoft Bing' });
+  }
+
+  // ---- City of Cape Town year picker ----
+  var COCT_YEARS = ['2026Jan', '2025Jan', '2024', '2023Jan', '2022Jan', '2021Mar', '2020Jan', '2019Jan', '2018Feb',
+    '2017Jan', '2016Jan', '2015Feb', '2013Dec', '2012Dec', '2011Dec', '2011Mar', '2009Nov', '2009Mar', '2008June',
+    '2007Sep', '2007Jan', '2006May', '2005Feb', '2004July', '2003July', '2002Jan', '2000Apr', '1998May', '1997', '1996',
+    '1995', '1994', '1992', '1988', '1987', '1986', '1984', '1983', '1982', '1981', '1980', '1971', '1969', '1968',
+    '1958', '1953', '1945', '1938', '1935', '1926'];
+  COCT_YEARS.forEach(function (y) {
+    var o = document.createElement('option');
+    o.value = y; o.textContent = y.replace(/^(\d{4})(.+)$/, '$1 ($2)');
+    $('coct-year').appendChild(o);
+  });
+  $('coct-year').value = saved.coct && COCT_YEARS.indexOf(saved.coct) >= 0 ? saved.coct : COCT_YEARS[0];
+  function applyCoct() {
+    coct.setParams({ layers: 'Aerial Imagery_Aerial Imagery ' + $('coct-year').value });
+    saved.coct = $('coct-year').value; persist();
+  }
+  $('coct-year').onchange = function () { applyCoct(); if (!map.hasLayer(coct)) switchBase(coct); };
+  applyCoct();
+
+  // ---- Esri Wayback release picker ----
+  var waybackReleases = [];
+  fetch('https://s3-us-west-2.amazonaws.com/config.maptiles.arcgis.com/waybackconfig.json')
+    .then(function (r) { return r.json(); })
+    .then(function (cfg) {
+      waybackReleases = Object.keys(cfg).map(function (k) {
+        var c = cfg[k], m = /(\d{4}-\d{2}-\d{2})/.exec(c.itemTitle);
+        return { id: k, date: m ? m[1] : c.itemTitle, url: c.itemURL.replace('{level}', '{z}').replace('{row}', '{y}').replace('{col}', '{x}'), meta: c.metadataLayerUrl };
+      }).sort(function (a, b) { return a.date < b.date ? 1 : -1; });
+      var sel = $('wayback'); sel.innerHTML = '';
+      waybackReleases.forEach(function (r) {
+        var o = document.createElement('option'); o.value = r.id; o.textContent = r.date; sel.appendChild(o);
+      });
+      if (saved.wayback && cfg[saved.wayback]) sel.value = saved.wayback;
+      applyWayback();
+    }).catch(function () { $('wayback').innerHTML = '<option>Unavailable</option>'; });
+  function currentWayback() {
+    var id = $('wayback').value;
+    for (var i = 0; i < waybackReleases.length; i++) if (waybackReleases[i].id === id) return waybackReleases[i];
+    return null;
+  }
+  function applyWayback() {
+    var r = currentWayback(); if (!r) return;
+    wayback.setUrl(r.url); saved.wayback = r.id; persist();
+  }
+  $('wayback').onchange = function () { applyWayback(); if (!map.hasLayer(wayback)) switchBase(wayback); };
+
+  function switchBase(layer) {
+    Object.keys(baseMaps).forEach(function (k) { if (map.hasLayer(baseMaps[k]) && baseMaps[k] !== layer) map.removeLayer(baseMaps[k]); });
+    layer.addTo(map);
+    Object.keys(baseMaps).forEach(function (k) { if (baseMaps[k] === layer) saved.base = k; });
+    persist();
+  }
+
+  // "Show panel" button when the sidebar is hidden
+  var ShowSb = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd: function () {
+      var b = L.DomUtil.create('button', 'show-sb');
+      b.innerHTML = '&#x2630;'; b.title = 'Show panel'; b.style.display = 'none';
+      L.DomEvent.disableClickPropagation(b);
+      b.onclick = function () { toggleSidebar(true); };
+      this._b = b; return b;
+    }
+  });
+  var showSb = new ShowSb().addTo(map);
+  function toggleSidebar(show) {
+    $('app').classList.toggle('sb-hidden', !show);
+    showSb._b.style.display = show ? 'none' : 'block';
+    setTimeout(function () { map.invalidateSize(); drawChart(); }, 50);
+  }
+  $('sb-toggle').onclick = function () { toggleSidebar(false); };
+  if (window.innerWidth < 700) toggleSidebar(false);
+
+  // Locate me
+  var Locate = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd: function () {
+      var b = L.DomUtil.create('button', 'show-sb');
+      b.innerHTML = '&#x2316;'; b.title = 'Go to my location';
+      L.DomEvent.disableClickPropagation(b);
+      b.onclick = function () { map.locate({ setView: true, maxZoom: 16 }); };
+      return b;
+    }
+  });
+  new Locate().addTo(map);
+  var locMarker = null;
+  map.on('locationfound', function (e) {
+    if (locMarker) map.removeLayer(locMarker);
+    locMarker = L.circle(e.latlng, { radius: e.accuracy, weight: 1 }).addTo(map);
+  });
+  map.on('locationerror', function (e) { toast('Location unavailable: ' + e.message); });
+
+  // ======================================================================
+  //  Helpers
+  // ======================================================================
+  var toastTimer;
+  function toast(msg, ms) {
+    var t = $('toast'); t.textContent = msg; t.hidden = false;
+    clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.hidden = true; }, ms || 4000);
+  }
+  var R = 6371008.8, RAD = Math.PI / 180;
+  function dist(a, b) {
+    var dLat = (b[0] - a[0]) * RAD, dLng = (b[1] - a[1]) * RAD;
+    var s = Math.sin(dLat / 2), t = Math.sin(dLng / 2);
+    var h = s * s + Math.cos(a[0] * RAD) * Math.cos(b[0] * RAD) * t * t;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function ll(p) { return [p.lat, p.lng]; }
+  function fmtKm(m) { return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' km'; }
+  function fmtTime(h) { var hh = Math.floor(h), mm = Math.round((h - hh) * 60); if (mm === 60) { hh++; mm = 0; } return hh + 'h' + (mm < 10 ? '0' : '') + mm; }
+  function dms(v, pos, neg) {
+    var s = v < 0 ? neg : pos; v = Math.abs(v);
+    var d = Math.floor(v), mf = (v - d) * 60, m = Math.floor(mf), sec = (mf - m) * 60;
+    if (sec >= 59.95) { sec = 0; m++; } if (m === 60) { m = 0; d++; }
+    return d + '°' + (m < 10 ? '0' : '') + m + '′' + (sec < 10 ? '0' : '') + sec.toFixed(1) + '″' + s;
+  }
+  function escapeXml(s) { return String(s).replace(/[<>&"']/g, function (c) { return { '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]; }); }
+
+  /** Parse "-33.95, 18.42", "33.95S 18.42E", "33°57'12\"S 18°25'1\"E", "33 57 12 S 18 25 01 E". */
+  function parseCoord(text) {
+    var s = text.trim().toUpperCase().replace(/[°º˚'’′"”″,;]/g, ' ').replace(/\s+/g, ' ');
+    var m = /^([NS])?\s*([-+]?[\d.]+(?: [\d.]+){0,2})\s*([NS])?\s+([EW])?\s*([-+]?[\d.]+(?: [\d.]+){0,2})\s*([EW])?$/.exec(s);
+    if (!m) return null;
+    function val(numStr, h1, h2, negH) {
+      var p = numStr.split(' ').map(Number), v = Math.abs(p[0]) + (p[1] || 0) / 60 + (p[2] || 0) / 3600;
+      var neg = p[0] < 0 || numStr.charAt(0) === '-' || h1 === negH || h2 === negH;
+      return neg ? -v : v;
+    }
+    var lat = val(m[2], m[1], m[3], 'S'), lng = val(m[5], m[4], m[6], 'W');
+    if (isNaN(lat) || isNaN(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+    return [lat, lng];
+  }
+
+  // ======================================================================
+  //  Elevation from Terrarium terrain tiles (AWS open data)
+  // ======================================================================
+  var DEM_Z = 13, tileCache = {};
+  function demTile(x, y) {
+    var key = x + '/' + y;
+    if (!tileCache[key]) {
+      tileCache[key] = new Promise(function (resolve) {
+        var img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = function () {
+          var c = document.createElement('canvas'); c.width = c.height = 256;
+          var g = c.getContext('2d'); g.drawImage(img, 0, 0);
+          var d = g.getImageData(0, 0, 256, 256).data, e = new Float32Array(65536);
+          for (var i = 0; i < 65536; i++) e[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
+          tileCache[key].data = e; resolve(e);
+        };
+        img.onerror = function () { tileCache[key].data = null; resolve(null); };
+        img.src = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + DEM_Z + '/' + x + '/' + y + '.png';
+      });
+    }
+    return tileCache[key];
+  }
+  function demPixel(lat, lng) {
+    var n = Math.pow(2, DEM_Z) * 256, s = Math.sin(lat * RAD);
+    return [(lng + 180) / 360 * n - 0.5, (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n - 0.5];
+  }
+  function tilesFor(lat, lng) {
+    var p = demPixel(lat, lng), x0 = Math.floor(p[0]), y0 = Math.floor(p[1]), out = {};
+    [[x0, y0], [x0 + 1, y0], [x0, y0 + 1], [x0 + 1, y0 + 1]].forEach(function (q) { out[(q[0] >> 8) + '/' + (q[1] >> 8)] = [q[0] >> 8, q[1] >> 8]; });
+    return out;
+  }
+  function rawPx(px, py) {
+    var t = tileCache[(px >> 8) + '/' + (py >> 8)];
+    if (!t || !t.data) return NaN;
+    return t.data[(py & 255) * 256 + (px & 255)];
+  }
+  /** Synchronous bilinear lookup; NaN if the tiles are not loaded yet. */
+  function elevSync(lat, lng) {
+    var p = demPixel(lat, lng), x0 = Math.floor(p[0]), y0 = Math.floor(p[1]), fx = p[0] - x0, fy = p[1] - y0;
+    var a = rawPx(x0, y0), b = rawPx(x0 + 1, y0), c = rawPx(x0, y0 + 1), d = rawPx(x0 + 1, y0 + 1);
+    return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy;
+  }
+  function loadDem(points) {
+    var need = {};
+    points.forEach(function (p) { var t = tilesFor(p[0], p[1]); for (var k in t) need[k] = t[k]; });
+    return Promise.all(Object.keys(need).map(function (k) { return demTile(need[k][0], need[k][1]); }));
+  }
+
+  // ======================================================================
+  //  Track state
+  // ======================================================================
+  var pts = Array.isArray(saved.pts) ? saved.pts : [];
+  var undoStack = [], redoStack = [];
+  var mode = saved.mode || 'route';
+  $('plan-name').value = saved.name || '';
+  if (saved.profile) $('profile').value = saved.profile;
+  $('profile').onchange = persist;
+  $('plan-name').onchange = persist;
+
+  function snapshot() {
+    undoStack.push(JSON.stringify(pts));
+    if (undoStack.length > 200) undoStack.shift();
+    redoStack.length = 0;
+  }
+  function undo() { if (!undoStack.length) return; redoStack.push(JSON.stringify(pts)); pts = JSON.parse(undoStack.pop()); changed(); }
+  function redo() { if (!redoStack.length) return; undoStack.push(JSON.stringify(pts)); pts = JSON.parse(redoStack.pop()); changed(); }
+
+  var casing = L.polyline([], { color: '#fff', weight: 7, opacity: 0.8, interactive: false }).addTo(map);
+  var line = L.polyline([], { color: '#c2185b', weight: 4, opacity: 0.95 }).addTo(map);
+  var selLine = L.polyline([], { color: '#1565c0', weight: 6, opacity: 0.9, interactive: false }).addTo(map);
+  var pendingLine = L.polyline([], { color: '#c2185b', weight: 3, dashArray: '6 6', interactive: false }).addTo(map);
+  var handles = L.layerGroup().addTo(map);
+
+  function changed(opts) {
+    line.setLatLngs(pts); casing.setLatLngs(pts);
+    renderHandles();
+    updateButtons();
+    persist();
+    if (!(opts && opts.keepProfile)) computeProfile();
+  }
+  function updateButtons() {
+    $('undo').disabled = !undoStack.length;
+    $('redo').disabled = !redoStack.length;
+    $('export').disabled = $('reverse').disabled = pts.length < 2;
+    $('clear').disabled = !pts.length;
+  }
+
+  // ---- handles ----
+  var MAX_HANDLES = 400;
+  function icon(cls, size) { return L.divIcon({ className: cls, iconSize: [size, size] }); }
+  var ICONS = { v: icon('vtx', 10), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
+
+  function renderHandles() {
+    handles.clearLayers();
+    if (!pts.length) { setHint(); return; }
+    var b = map.getBounds().pad(0.25), vis = [];
+    for (var i = 0; i < pts.length; i++) if (b.contains(pts[i])) vis.push(i);
+    var showAll = vis.length <= MAX_HANDLES;
+    if (showAll) {
+      var lastShown = null;
+      vis.forEach(function (i) {
+        // skip handles crowded within ~14 px of the previous one (routed paths are dense); zoom in to reach them
+        var px = map.latLngToLayerPoint(pts[i]);
+        if (i !== 0 && i !== pts.length - 1 && (!lastShown || lastShown.distanceTo(px) >= 14)) { addVertex(i, ICONS.v); lastShown = px; }
+        if (i + 1 < pts.length) {
+          var a = map.latLngToLayerPoint(pts[i]), c = map.latLngToLayerPoint(pts[i + 1]);
+          if (a.distanceTo(c) > 28) addMid(i);
+        }
+      });
+    }
+    addVertex(0, ICONS.start);
+    if (pts.length > 1) addVertex(pts.length - 1, ICONS.end);
+    setHint(!showAll ? 'Zoom in to see and drag individual points.' : '');
+  }
+  function addVertex(i, ic) {
+    var m = L.marker(pts[i], { icon: ic, draggable: true, keyboard: false, autoPan: true, bubblingMouseEvents: false }).addTo(handles);
+    m.on('dragstart', snapshot);
+    m.on('drag', function (e) { pts[i] = ll(e.latlng); line.setLatLngs(pts); casing.setLatLngs(pts); });
+    m.on('dragend', function () { changed(); });
+    m.on('contextmenu', function (e) { L.DomEvent.preventDefault(e.originalEvent); deletePoint(i); });
+    m.on('click', function (e) { L.DomEvent.stop(e); vertexMenu(i); });
+  }
+  function addMid(i) {
+    var mid = [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2];
+    var m = L.marker(mid, { icon: ICONS.mid, draggable: true, keyboard: false, bubblingMouseEvents: false }).addTo(handles);
+    m.on('dragstart', function () { snapshot(); pts.splice(i + 1, 0, mid); });
+    m.on('drag', function (e) { pts[i + 1] = ll(e.latlng); line.setLatLngs(pts); casing.setLatLngs(pts); });
+    m.on('dragend', function () { changed(); });
+    m.on('click', function (e) { L.DomEvent.stop(e); });
+  }
+  function deletePoint(i) {
+    snapshot(); pts.splice(i, 1); map.closePopup(); changed();
+  }
+  function vertexMenu(i) {
+    var div = L.DomUtil.create('div', 'popup-actions');
+    var e = elevSync(pts[i][0], pts[i][1]);
+    div.innerHTML = '<div><b>Point ' + (i + 1) + ' of ' + pts.length + '</b>' + (isNaN(e) ? '' : ' &middot; ' + Math.round(e) + ' m') + '</div>';
+    function btn(label, fn) { var b = L.DomUtil.create('button', '', div); b.textContent = label; b.onclick = function () { map.closePopup(); fn(); }; }
+    btn('Delete this point', function () { deletePoint(i); });
+    if (i > 0) btn('Delete everything before this point', function () { snapshot(); pts.splice(0, i); changed(); });
+    if (i < pts.length - 1) btn('Delete everything after this point', function () { snapshot(); pts.splice(i + 1); changed(); });
+    if (i > 0 && i < pts.length - 1) btn('Make this the start (loop)', function () { snapshot(); pts = pts.slice(i).concat(pts.slice(1, i + 1)); changed(); });
+    L.popup({ offset: [0, -4] }).setLatLng(pts[i]).setContent(div).openOn(map);
+  }
+  map.on('moveend', function () { renderHandles(); persist(); });
+
+  // ---- clicking the line (in any mode) inserts a point there ----
+  function nearestOnTrack(latlng) {
+    var p = map.latLngToLayerPoint(latlng), best = { d: Infinity, i: -1, pt: null };
+    for (var i = 0; i < pts.length - 1; i++) {
+      var a = map.latLngToLayerPoint(pts[i]), b = map.latLngToLayerPoint(pts[i + 1]);
+      var q = L.LineUtil.closestPointOnSegment(p, a, b), d = q.distanceTo(p);
+      if (d < best.d) best = { d: d, i: i, pt: q };
+    }
+    return best;
+  }
+  line.on('click', function (e) {
+    L.DomEvent.stop(e);
+    var n = nearestOnTrack(e.latlng); if (n.i < 0) return;
+    snapshot(); pts.splice(n.i + 1, 0, ll(map.layerPointToLatLng(n.pt))); changed();
+  });
+
+  // ---- modes ----
+  function setMode(m) {
+    mode = m; saved.mode = m; persist();
+    document.querySelectorAll('.modes button').forEach(function (b) { b.classList.toggle('active', b.dataset.mode === m); });
+    var el = $('map'); el.classList.remove('mode-off', 'mode-straight', 'mode-route'); el.classList.add('mode-' + m);
+    renderHandles();
+  }
+  document.querySelectorAll('.modes button').forEach(function (b) { b.onclick = function () { setMode(b.dataset.mode); }; });
+  function setHint(extra) {
+    var h = !pts.length
+      ? (mode === 'off' ? 'Choose Route or Straight, then click the map to set the start.' : 'Click the map to set the start.')
+      : (mode === 'route' ? 'Click to route on to the next spot (Shift+click: straight). ' :
+         mode === 'straight' ? 'Click to add a straight section (Shift+click: routed). ' : '') +
+        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more.';
+    $('hint').textContent = h + (extra ? ' ' + extra : '');
+  }
+
+  // ---- routing ----
+  var routing = false;
+  function brouter(a, b) {
+    var url = 'https://brouter.de/brouter?lonlats=' + a[1].toFixed(6) + ',' + a[0].toFixed(6) + '|' + b[1].toFixed(6) + ',' + b[0].toFixed(6) +
+      '&profile=' + encodeURIComponent($('profile').value) + '&alternativeidx=0&format=geojson';
+    return fetch(url).then(function (r) {
+      if (!r.ok) return r.text().then(function (t) { throw new Error(t.trim().split('\n')[0].slice(0, 160) || ('HTTP ' + r.status)); });
+      return r.json();
+    }).then(function (j) {
+      var c = j.features[0].geometry.coordinates.map(function (q) { return [q[1], q[0]]; });
+      // join the clicked points to the routed path if the router snapped them onto a path some way off
+      if (dist(a, c[0]) < 3) c.shift();
+      if (dist(b, c[c.length - 1]) > 15) c.push(b);
+      return c;
+    });
+  }
+  function routeTo(target) {
+    if (routing) return;
+    var from = pts[pts.length - 1];
+    routing = true; pendingLine.setLatLngs([from, target]);
+    brouter(from, target).then(function (c) {
+      snapshot(); pts = pts.concat(c); changed();
+    }).catch(function (err) {
+      toast('No route found (' + err.message + '). Drew a straight line instead.', 6000);
+      snapshot(); pts.push(target); changed();
+    }).then(function () { routing = false; pendingLine.setLatLngs([]); });
+  }
+
+  // ---- map clicks ----
+  var Planner = window.Planner = { map: map, toast: toast, parseCoord: parseCoord, layerControl: layerControl, clickHandler: null, dms: dms };
+  map.on('click', function (e) {
+    if (Planner.clickHandler) { Planner.clickHandler(e); return; }
+    if (datesMode) { imageryDates(e.latlng); return; }
+    if (mode === 'off') return;
+    var p = ll(e.latlng), useRoute = (mode === 'route') !== !!(e.originalEvent && e.originalEvent.shiftKey);
+    if (!pts.length || !useRoute) { snapshot(); pts.push(p); changed(); }
+    else routeTo(p);
+  });
+
+  // ---- buttons ----
+  $('undo').onclick = undo;
+  $('redo').onclick = redo;
+  $('reverse').onclick = function () { snapshot(); pts.reverse(); changed(); };
+  $('clear').onclick = function () {
+    if (!pts.length || !confirm('Clear the whole plan? (You can undo.)')) return;
+    snapshot(); pts = []; changed();
+  };
+  document.addEventListener('keydown', function (e) {
+    if (/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+    else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+    else if (e.ctrlKey || e.metaKey || e.altKey) return;
+    else if (e.key === 'o' || e.key === 'O') setMode('off');
+    else if (e.key === 's' || e.key === 'S') setMode('straight');
+    else if (e.key === 'r' || e.key === 'R') setMode('route');
+    else if (e.key === 'Escape') { map.closePopup(); setDatesMode(false); }
+  });
+
+  // ======================================================================
+  //  Profile and statistics
+  // ======================================================================
+  var STEP = 10;            // resample spacing (m)
+  var prof = null;          // { d:[], e:[], p:[[lat,lng]], vi:[] (track vertex index before the sample) }
+  var profToken = 0;
+
+  function resample(track) {
+    var d = [], p = [], vi = [], total = 0;
+    if (track.length < 2) return { d: d, p: p, vi: vi };
+    d.push(0); p.push(track[0]); vi.push(0);
+    var carry = 0;
+    for (var i = 0; i < track.length - 1; i++) {
+      var a = track[i], b = track[i + 1], L0 = dist(a, b);
+      var s = STEP - carry;
+      while (s < L0) {
+        var f = s / L0;
+        d.push(total + s); p.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]); vi.push(i);
+        s += STEP;
+      }
+      carry = L0 - (s - STEP);
+      total += L0;
+      if (i === track.length - 2 || carry > STEP / 2) { d.push(total); p.push(b); vi.push(i); carry = 0; }
+    }
+    return { d: d, p: p, vi: vi };
+  }
+
+  function computeProfile() {
+    var token = ++profToken;
+    clearSelection(true);
+    if (pts.length < 2) { prof = null; renderStats(); drawChart(); return; }
+    var r = resample(pts);
+    loadDem(r.p).then(function () {
+      if (token !== profToken) return;
+      r.e0 = r.p.map(function (q) { return elevSync(q[0], q[1]); });
+      // fill any gaps (missing tiles) by carrying neighbours
+      for (var i = 0; i < r.e0.length; i++) if (isNaN(r.e0[i])) r.e0[i] = i ? r.e0[i - 1] : 0;
+      r.e = r.e0.slice();
+      r.source = 'SRTM 30 m';
+      prof = r; renderStats(); drawChart();
+      refineLidar(token, r);
+    });
+  }
+
+  // ---------------- City of Cape Town 2025 LiDAR (2 m bare-earth DTM) ----------------
+  // Queried point by point (WMS GetFeatureInfo, ~2 answers/s), so it refines the SRTM profile in the
+  // background: heights every ~40 m along the line, and the SRTM shape is corrected in between.
+  var LIDAR_KEY = 'planner.lidar', LIDAR_SPACING = 40, LIDAR_PARALLEL = 6;
+  var lidarCache = {};
+  try { lidarCache = JSON.parse(localStorage.getItem(LIDAR_KEY)) || {}; } catch (e) { lidarCache = {}; }
+  var lidarSaveTimer;
+  function saveLidarCache() {
+    clearTimeout(lidarSaveTimer);
+    lidarSaveTimer = setTimeout(function () {
+      var keys = Object.keys(lidarCache);
+      if (keys.length > 40000) keys.slice(0, keys.length - 40000).forEach(function (k) { delete lidarCache[k]; });
+      try { localStorage.setItem(LIDAR_KEY, JSON.stringify(lidarCache)); } catch (e) { /* full */ }
+    }, 1000);
+  }
+  function lidarKey(p) { return p[0].toFixed(5) + ',' + p[1].toFixed(5); }
+  function lidarQuery(p) {
+    var x = p[1] * 20037508.342789244 / 180, y = Math.log(Math.tan((90 + p[0]) * Math.PI / 360)) * 6378137, d = 3;
+    var url = COCT_URL + '?service=WMS&version=1.3.0&request=GetFeatureInfo&layers=Elevation_DTM_2m&query_layers=Elevation_DTM_2m' +
+      '&styles=&crs=EPSG:3857&bbox=' + [x - d, y - d, x + d, y + d].join(',') + '&width=3&height=3&i=1&j=1&info_format=application/json&format=image/png';
+    return fetch(url).then(function (r) { return r.json(); }).then(function (j) {
+      var b = j.layers && j.layers[0] && j.layers[0].raw && j.layers[0].raw.bands;
+      var v = b && b[0] ? +b[0].value : NaN, alpha = b && b[1] ? +b[1].value : 255;
+      return (isNaN(v) || alpha === 0 || v < -100 || v > 3500) ? null : v;   // null = no LiDAR here
+    });
+  }
+  /** Points to query: every vertex at least 15 m from the previous one, and every 40 m along longer segments. */
+  function lidarPoints(track) {
+    var out = [], cum = 0, lastD = -1e9;
+    for (var i = 0; i < track.length; i++) {
+      if (i > 0) {
+        var a = track[i - 1], b = track[i], L0 = dist(a, b);
+        for (var s = LIDAR_SPACING; s < L0 - 10; s += LIDAR_SPACING) {
+          var f = s / L0; out.push({ d: cum + s, p: [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f] }); lastD = cum + s;
+        }
+        cum += L0;
+      }
+      if (i === 0 || i === track.length - 1 || cum - lastD >= 15) { out.push({ d: cum, p: track[i] }); lastD = cum; }
+    }
+    return out.filter(function (q) { return COCT_BOUNDS.contains(q.p); });
+  }
+  function applyLidar(r, qs) {
+    // corrections (LiDAR minus SRTM) known along the line, interpolated onto the 10 m samples
+    var known = [];
+    qs.forEach(function (q) {
+      var v = lidarCache[lidarKey(q.p)];
+      if (typeof v === 'number') known.push({ d: q.d, delta: v - elevSync(q.p[0], q.p[1]) });
+    });
+    known.sort(function (a, b) { return a.d - b.d; });
+    var k = 0, used = 0;
+    for (var i = 0; i < r.d.length; i++) {
+      var d = r.d[i];
+      while (k < known.length - 1 && known[k + 1].d <= d) k++;
+      var A = known[k], B = known[k + 1], delta;
+      if (A && A.d <= d && B && B.d - A.d <= 2.5 * LIDAR_SPACING) delta = A.delta + (B.delta - A.delta) * (d - A.d) / ((B.d - A.d) || 1);
+      else if (A && Math.abs(d - A.d) <= LIDAR_SPACING) delta = A.delta;
+      else if (B && Math.abs(B.d - d) <= LIDAR_SPACING) delta = B.delta;
+      if (delta === undefined || isNaN(delta)) { r.e[i] = r.e0[i]; continue; }
+      r.e[i] = r.e0[i] + delta; used++;
+    }
+    r.lidarShare = used / r.d.length;
+    r.source = r.lidarShare > 0.98 ? 'Cape Town LiDAR 2025 (2 m)' : r.lidarShare > 0 ? 'LiDAR 2025 (' + Math.round(r.lidarShare * 100) + '% of route) + SRTM' : 'SRTM 30 m';
+  }
+  function refineLidar(token, r) {
+    if (!$('use-lidar').checked) return;
+    var qs = lidarPoints(pts);
+    if (!qs.length) return;
+    var todo = qs.filter(function (q) { return !(lidarKey(q.p) in lidarCache); });
+    var done = qs.length - todo.length, total = qs.length, next = 0, active = 0, dirty = false;
+    function redraw(final) {
+      if (token !== profToken) return;
+      applyLidar(r, qs);
+      r.progress = final ? '' : 'LiDAR ' + done + '/' + total + '…';
+      renderStats(); drawChart();
+    }
+    if (!todo.length) { redraw(true); return; }
+    redraw(false);
+    var tick = setInterval(function () { if (dirty) { dirty = false; redraw(false); } }, 1500);
+    function pump() {
+      if (token !== profToken) { clearInterval(tick); return; }           // track changed: stop
+      while (active < LIDAR_PARALLEL && next < todo.length) {
+        var q = todo[next++]; active++;
+        (function (q) {
+          lidarQuery(q.p).then(function (v) { lidarCache[lidarKey(q.p)] = v; }, function () { /* not cached; retried next time */ })
+            .then(function () {
+              active--; done++; dirty = true; saveLidarCache();
+              if (next >= todo.length && !active) { clearInterval(tick); redraw(true); } else pump();
+            });
+        })(q);
+      }
+    }
+    pump();
+  }
+  $('use-lidar').checked = saved.lidar !== false;
+  $('use-lidar').onchange = function () { saved.lidar = this.checked; persist(); computeProfile(); };
+
+  /** Ascent/descent with a small hysteresis so DEM noise is not counted as climbing. */
+  var HYST = 3;
+  function climb(e, i0, i1) {
+    var up = 0, down = 0, ref = e[i0];
+    for (var i = i0 + 1; i <= i1; i++) {
+      var v = e[i];
+      if (v - ref >= HYST) { up += v - ref; ref = v; }
+      else if (ref - v >= HYST) { down += ref - v; ref = v; }
+    }
+    return { up: up, down: down };
+  }
+  /** Naismith's rule: 5 km/h plus 1 hour per 600 m of ascent. */
+  function naismith(m, up) { return m / 5000 + up / 600; }
+  function sectionStats(i0, i1) {
+    var e = prof.e, min = Infinity, max = -Infinity;
+    for (var i = i0; i <= i1; i++) { if (e[i] < min) min = e[i]; if (e[i] > max) max = e[i]; }
+    var c = climb(e, i0, i1), len = prof.d[i1] - prof.d[i0];
+    return { len: len, up: c.up, down: c.down, min: min, max: max, avg: len ? (e[i1] - e[i0]) / len * 100 : 0, time: naismith(len, c.up) };
+  }
+  function renderStats() {
+    var el = $('stats');
+    if (!prof || !prof.d.length) { el.innerHTML = pts.length === 1 ? '<div><span>Start set</span><b>&ndash;</b></div>' : ''; setHint(); return; }
+    var s = sectionStats(0, prof.d.length - 1);
+    // steepest sustained gradient over 100 m (shorter windows mostly measure DEM noise at cliffs)
+    var steep = 0, W = 100 / STEP;
+    for (var i = W; i < prof.e.length; i++) { var g = Math.abs(prof.e[i] - prof.e[i - W]) / (prof.d[i] - prof.d[i - W] || 1) * 100; if (g > steep) steep = g; }
+    el.innerHTML =
+      '<div><span>Distance</span><b>' + fmtKm(s.len) + '</b></div>' +
+      '<div><span>Est. time (Naismith)</span><b>' + fmtTime(s.time) + '</b></div>' +
+      '<div><span>Total ascent</span><b>&uarr; ' + Math.round(s.up) + ' m</b></div>' +
+      '<div><span>Total descent</span><b>&darr; ' + Math.round(s.down) + ' m</b></div>' +
+      '<div><span>Highest</span><b>' + Math.round(s.max) + ' m</b></div>' +
+      '<div><span>Lowest</span><b>' + Math.round(s.min) + ' m</b></div>' +
+      '<div><span>Steepest (over 100 m)</span><b>' + Math.round(steep) + '%</b></div>' +
+      '<div><span>Points</span><b>' + pts.length + '</b></div>' +
+      '<div style="grid-column:1/3"><span>Elevation source</span><b style="font-size:13px">' + prof.source + (prof.progress ? ' &middot; ' + prof.progress : '') + '</b></div>';
+    $('pp-title').textContent = fmtKm(s.len) + '  ↑' + Math.round(s.up) + ' m  ↓' + Math.round(s.down) + ' m' + (prof.progress ? '  · ' + prof.progress : '');
+    setHint();
+  }
+
+  // ---- chart ----
+  var chartEl = $('chart'), hoverMarker = null;
+  var cg = null;   // chart geometry for hit-testing
+  var sel = null;  // { a, b } sample indices
+  function gradeColor(g) {
+    g = Math.abs(g);
+    return g < 5 ? '#7cb342' : g < 15 ? '#fdd835' : g < 25 ? '#fb8c00' : g < 40 ? '#e53935' : '#6a1b9a';
+  }
+  function niceStep(range, n) {
+    var raw = range / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
+  }
+  function drawChart() {
+    var W = chartEl.clientWidth, H = chartEl.clientHeight;
+    chartEl.innerHTML = '';
+    cg = null;
+    if (!prof || !W || !H) {
+      if (W && H) chartEl.innerHTML = '<p class="hint" style="padding:8px">Draw or route a line to see its elevation profile.</p>';
+      return;
+    }
+    var m = { l: 44, r: 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
+    var d = prof.d, e = prof.e, n = d.length, total = d[n - 1] || 1;
+    var lo = Infinity, hi = -Infinity;
+    for (var i = 0; i < n; i++) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
+    var pad = Math.max(10, (hi - lo) * 0.08); lo = Math.floor((lo - pad) / 10) * 10; hi = Math.ceil((hi + pad) / 10) * 10;
+    var X = function (v) { return m.l + v / total * w; }, Y = function (v) { return m.t + h - (v - lo) / (hi - lo) * h; };
+    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '">';
+    // grid
+    var ys = niceStep(hi - lo, Math.max(2, Math.floor(h / 35)));
+    for (var yv = Math.ceil(lo / ys) * ys; yv <= hi; yv += ys)
+      s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(yv) + '" y2="' + Y(yv) + '" stroke="#eee"/><text x="' + (m.l - 4) + '" y="' + (Y(yv) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + yv + '</text>';
+    var xs = niceStep(total, Math.max(2, Math.floor(w / 80)));
+    for (var xv = 0; xv <= total + 1e-6; xv += xs)
+      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (total < 2000 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
+    // gradient-coloured fill, in ~50 m (at least 1 px) bins
+    var bin = Math.max(5, Math.ceil(total / w / STEP));
+    for (var a = 0; a < n - 1; a += bin) {
+      var b2 = Math.min(n - 1, a + bin), g = (e[b2] - e[a]) / ((d[b2] - d[a]) || 1) * 100, poly = '';
+      for (var k = a; k <= b2; k++) poly += X(d[k]).toFixed(1) + ',' + Y(e[k]).toFixed(1) + ' ';
+      poly += X(d[b2]).toFixed(1) + ',' + (m.t + h) + ' ' + X(d[a]).toFixed(1) + ',' + (m.t + h);
+      s += '<polygon points="' + poly + '" fill="' + gradeColor(g) + '" fill-opacity="0.55"/>';
+    }
+    var path = '';
+    for (var j = 0; j < n; j++) path += (j ? 'L' : 'M') + X(d[j]).toFixed(1) + ',' + Y(e[j]).toFixed(1);
+    s += '<path d="' + path + '" fill="none" stroke="#333" stroke-width="1.2"/>';
+    s += '<rect id="ch-sel" y="' + m.t + '" height="' + h + '" fill="#1565c0" fill-opacity="0.15" width="0"/>';
+    s += '<line id="ch-x" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#1565c0" visibility="hidden"/>';
+    s += '<circle id="ch-dot" r="4" fill="#1565c0" stroke="#fff" visibility="hidden"/>';
+    s += '<rect id="ch-hit" x="' + m.l + '" y="' + m.t + '" width="' + w + '" height="' + h + '" fill="transparent"/>';
+    s += '</svg><div class="tip" hidden></div>';
+    chartEl.innerHTML = s;
+    cg = { X: X, Y: Y, m: m, w: w, total: total };
+    if (sel) showSelection();
+    var hit = chartEl.querySelector('#ch-hit'), dragFrom = null;
+    function idxAt(evt) {
+      var r = chartEl.getBoundingClientRect(), x = evt.clientX - r.left;
+      var dv = Math.max(0, Math.min(total, (x - m.l) / w * total));
+      return Math.min(n - 1, Math.max(0, lowerBound(d, dv)));
+    }
+    hit.addEventListener('mousemove', function (evt) {
+      var i = idxAt(evt); hover(i);
+      if (dragFrom !== null && Math.abs(i - dragFrom) > 1) { sel = { a: Math.min(dragFrom, i), b: Math.max(dragFrom, i) }; showSelection(); }
+    });
+    hit.addEventListener('mouseleave', function () { hover(-1); });
+    hit.addEventListener('mousedown', function (evt) { dragFrom = idxAt(evt); evt.preventDefault(); });
+    window.addEventListener('mouseup', function up(evt) {
+      window.removeEventListener('mouseup', up);
+      if (dragFrom === null) return;
+      var i = idxAt(evt);
+      if (Math.abs(i - dragFrom) <= 1) { clearSelection(); map.panTo(prof.p[i]); }
+      dragFrom = null;
+    });
+    // touch: tap / drag to inspect
+    hit.addEventListener('touchmove', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); evt.preventDefault(); }, { passive: false });
+    hit.addEventListener('touchstart', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); }, { passive: true });
+  }
+  function lowerBound(arr, v) { var lo = 0, hi = arr.length - 1; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
+
+  function hover(i) {
+    var xl = chartEl.querySelector('#ch-x'), dot = chartEl.querySelector('#ch-dot'), tip = chartEl.querySelector('.tip');
+    if (i < 0 || !prof || !cg) {
+      if (xl) { xl.setAttribute('visibility', 'hidden'); dot.setAttribute('visibility', 'hidden'); tip.hidden = true; }
+      if (hoverMarker) { map.removeLayer(hoverMarker); hoverMarker = null; }
+      return;
+    }
+    var x = cg.X(prof.d[i]), y = cg.Y(prof.e[i]);
+    xl.setAttribute('x1', x); xl.setAttribute('x2', x); xl.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.setAttribute('visibility', 'visible');
+    var j0 = Math.max(0, i - 3), j1 = Math.min(prof.d.length - 1, i + 2);
+    var g = (prof.e[j1] - prof.e[j0]) / ((prof.d[j1] - prof.d[j0]) || 1) * 100;
+    tip.textContent = fmtKm(prof.d[i]) + ' · ' + Math.round(prof.e[i]) + ' m · ' + (g >= 0 ? '+' : '') + Math.round(g) + '%';
+    tip.hidden = false;
+    var tw = tip.offsetWidth; tip.style.left = Math.min(chartEl.clientWidth - tw - 4, Math.max(4, x + 8)) + 'px';
+    if (!hoverMarker) hoverMarker = L.marker(prof.p[i], { icon: icon('hover-dot', 14), interactive: false, keyboard: false }).addTo(map);
+    else hoverMarker.setLatLng(prof.p[i]);
+  }
+
+  // hovering the line on the map moves the chart cursor
+  line.on('mousemove', function (e) {
+    if (!prof) return;
+    var best = -1, bd = Infinity, p = e.latlng;
+    var cosl = Math.cos(p.lat * RAD);
+    for (var i = 0; i < prof.p.length; i++) {
+      var dy = prof.p[i][0] - p.lat, dx = (prof.p[i][1] - p.lng) * cosl, dd = dx * dx + dy * dy;
+      if (dd < bd) { bd = dd; best = i; }
+    }
+    hover(best);
+  });
+  line.on('mouseout', function () { hover(-1); });
+
+  // ---- selection on the chart: stats + straighten / re-route the section ----
+  function showSelection() {
+    var r = chartEl.querySelector('#ch-sel');
+    if (!sel || !prof || !cg) { if (r) r.setAttribute('width', 0); return; }
+    var xa = cg.X(prof.d[sel.a]), xb = cg.X(prof.d[sel.b]);
+    if (r) { r.setAttribute('x', xa); r.setAttribute('width', xb - xa); }
+    selLine.setLatLngs(prof.p.slice(sel.a, sel.b + 1));
+    var s = sectionStats(sel.a, sel.b);
+    $('pp-sel').innerHTML = 'Selection: <b>' + fmtKm(s.len) + '</b> ↑' + Math.round(s.up) + ' m ↓' + Math.round(s.down) + ' m, avg ' +
+      (s.avg >= 0 ? '+' : '') + s.avg.toFixed(1) + '%, ~' + fmtTime(s.time) +
+      ' <button id="sel-straight" title="Replace this section with a straight line">Straighten</button>' +
+      ' <button id="sel-route" title="Replace this section with a routed path">Re-route</button>' +
+      ' <button id="sel-clear">&#x2715;</button>';
+    $('sel-straight').onclick = function () { replaceSelection(false); };
+    $('sel-route').onclick = function () { replaceSelection(true); };
+    $('sel-clear').onclick = function () { clearSelection(); };
+  }
+  function clearSelection(silent) {
+    sel = null; selLine.setLatLngs([]); $('pp-sel').innerHTML = '';
+    if (!silent) showSelection();
+  }
+  function replaceSelection(route) {
+    if (!sel || !prof) return;
+    var A = prof.p[sel.a], B = prof.p[sel.b];
+    var ia = prof.vi[sel.a] + 1, ib = prof.vi[sel.b];        // vertices strictly inside the section are replaced
+    var go = function (middle) {
+      snapshot();
+      var before = pts.slice(0, ia), after = pts.slice(ib + 1);
+      var head = dist(before[before.length - 1] || A, A) > 0.5 ? [A] : [];
+      var tail = after.length && dist(after[0], B) > 0.5 ? [B] : [];
+      pts = before.concat(head, middle, tail, after);
+      changed();
+    };
+    if (!route) { go([]); return; }
+    toast('Routing…', 15000);
+    brouter(A, B).then(function (c) { $('toast').hidden = true; go(c.slice(0, -1).filter(function (q) { return dist(q, A) > 0.5; })); })
+      .catch(function (err) { toast('No route found: ' + err.message, 6000); });
+  }
+
+  // ---- profile panel ----
+  $('pp-toggle').onclick = function () {
+    var c = $('profile-panel').classList.toggle('collapsed');
+    $('pp-toggle').innerHTML = c ? '&#x25B4;' : '&#x25BE;';
+    saved.ppOpen = !c; persist();
+    setTimeout(function () { map.invalidateSize(); drawChart(); }, 30);
+  };
+  if (saved.ppOpen !== false) { $('profile-panel').classList.remove('collapsed'); $('pp-toggle').innerHTML = '&#x25BE;'; }
+  var lastW = 0;
+  new ResizeObserver(function () {
+    if (chartEl.clientWidth === lastW) return;
+    lastW = chartEl.clientWidth;
+    clearTimeout(drawChart._t); drawChart._t = setTimeout(drawChart, 80);
+  }).observe(chartEl);
+
+  // ======================================================================
+  //  Cursor readout: coordinates + elevation
+  // ======================================================================
+  var Readout = L.Control.extend({
+    options: { position: 'bottomleft' },
+    onAdd: function () { var d = $('readout'); L.DomEvent.disableClickPropagation(d); return d; }
+  });
+  new Readout().addTo(map);
+  var readTimer;
+  map.on('mousemove', function (e) {
+    var lat = e.latlng.lat, lng = e.latlng.lng;
+    var show = function () {
+      var el = elevSync(lat, lng);
+      $('readout').textContent = lat.toFixed(5) + ', ' + lng.toFixed(5) + '  (' + dms(lat, 'N', 'S') + ' ' + dms(lng, 'E', 'W') + ')' +
+        (isNaN(el) ? '' : '  ·  ' + Math.round(el) + ' m');
+    };
+    show();
+    clearTimeout(readTimer);
+    readTimer = setTimeout(function () { loadDem([[lat, lng]]).then(show); }, 120);
+  });
+
+  // ======================================================================
+  //  Imagery capture dates (Esri metadata + Bing tile headers)
+  // ======================================================================
+  var datesMode = false;
+  function setDatesMode(on) {
+    datesMode = on;
+    $('map').classList.toggle('mode-dates', on);
+    $('dates-tool').classList.toggle('active', on);
+    if (on) toast('Click the map to check imagery dates there. Esc to cancel.', 4000);
+  }
+  $('dates-tool').onclick = function () { setDatesMode(!datesMode); };
+  function fmtYmd(s) { s = String(s); return s.length === 8 ? s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6) : s; }
+  function esriDates(metaUrl, latlng) {
+    var b = map.getBounds(), sz = map.getSize();
+    var q = '/identify?f=json&geometryType=esriGeometryPoint&sr=4326&layers=all&tolerance=0&returnGeometry=false' +
+      '&geometry=' + latlng.lng + ',' + latlng.lat +
+      '&mapExtent=' + [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].join(',') + '&imageDisplay=' + sz.x + ',' + sz.y + ',96';
+    return fetch(metaUrl + q).then(function (r) { return r.json(); }).then(function (j) {
+      var seen = {}, out = [];
+      (j.results || []).forEach(function (r) {
+        var a = r.attributes, k = a.NICE_NAME + a.SRC_DATE;
+        if (seen[k]) return; seen[k] = 1;
+        out.push({ res: parseFloat(a.SRC_RES), txt: (/^\d{8}$/.test(a.SRC_DATE) ? fmtYmd(a.SRC_DATE) : 'date unknown') + ' &ndash; ' + escapeXml(a.NICE_NAME || a.SRC_DESC) + ' (' + a.SRC_RES + ' m)' });
+      });
+      out.sort(function (x, y) { return x.res - y.res; });
+      return out.length ? out.map(function (o) { return o.txt; }).join('<br>') : 'no data';
+    }).catch(function () { return 'unavailable'; });
+  }
+  function bingDates(latlng) {
+    var z = 17, n = Math.pow(2, z), s = Math.sin(latlng.lat * RAD);
+    var x = Math.floor((latlng.lng + 180) / 360 * n), y = Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n);
+    var url = baseMaps['Bing Aerial'].getTileUrl({ x: x, y: y, z: z });
+    return fetch(url).then(function (r) {
+      var range = r.headers.get('X-VE-TILEMETA-CaptureDatesRange');
+      return range ? range.replace('-', ' &ndash; ') : 'no data';
+    }).catch(function () { return 'unavailable'; });
+  }
+  function imageryDates(latlng) {
+    setDatesMode(false);
+    var pop = L.popup({ maxWidth: 360 }).setLatLng(latlng).setContent('Checking imagery dates&hellip;').openOn(map);
+    // the newest Wayback release is the imagery currently served as "Esri World Imagery"
+    var latest = waybackReleases[0], wb = currentWayback();
+    if (wb && latest && wb.id === latest.id) wb = null;
+    Promise.all([
+      latest ? esriDates(latest.meta, latlng) : Promise.resolve('unavailable'),
+      wb ? esriDates(wb.meta, latlng) : Promise.resolve(''),
+      bingDates(latlng)
+    ]).then(function (r) {
+      var inCoct = COCT_BOUNDS.contains(latlng);
+      pop.setContent('<b>Esri World Imagery (latest)</b><br>' + r[0] +
+        (wb ? '<br><br><b>Esri Wayback ' + wb.date + '</b><br>' + r[1] : '') +
+        '<br><br><b>Bing Aerial</b><br>' + r[2] +
+        '<br><br><b>City of Cape Town</b><br>' + (inCoct ? 'Covered; pick the year in the panel (latest: 2026 Jan).' : 'Not covered here.') +
+        '<br><br><span class="hint">Google does not publish capture dates.</span>');
+    });
+  }
+
+  // ======================================================================
+  //  Import / export
+  // ======================================================================
+  function linesFrom(geojson) {
+    var out = [];
+    (geojson.features || []).forEach(function (f) {
+      var g = f.geometry; if (!g) return;
+      var name = (f.properties && f.properties.name) || '';
+      if (g.type === 'LineString') out.push({ name: name, pts: g.coordinates.map(function (c) { return [c[1], c[0]]; }) });
+      else if (g.type === 'MultiLineString') {
+        var all = [];
+        g.coordinates.forEach(function (l) { l.forEach(function (c) { all.push([c[1], c[0]]); }); });
+        out.push({ name: name, pts: all });
+      }
+    });
+    return out.filter(function (l) { return l.pts.length > 1; });
+  }
+  $('import').onchange = function () {
+    var f = this.files[0]; this.value = '';
+    if (!f) return;
+    f.text().then(function (txt) {
+      var gj, ext = f.name.split('.').pop().toLowerCase();
+      if (ext === 'gpx' || ext === 'kml') {
+        var dom = new DOMParser().parseFromString(txt, 'text/xml');
+        gj = ext === 'gpx' ? toGeoJSON.gpx(dom) : toGeoJSON.kml(dom);
+      } else gj = JSON.parse(txt);
+      if (gj.type === 'Feature') gj = { features: [gj] };
+      var ls = linesFrom(gj);
+      if (!ls.length) { toast('No lines found in ' + f.name); return; }
+      ls.forEach(function (l, i) { if (!l.name) l.name = f.name + (ls.length > 1 ? ' #' + (i + 1) : ''); });
+      var choice = pts.length >= 2
+        ? prompt('Import "' + f.name + '" (' + ls.length + ' line' + (ls.length > 1 ? 's' : '') + ') as:\n1 = replace the plan\n2 = add to the end of the plan\n3 = show as reference track(s) only', '1')
+        : '1';
+      if (choice === null) return;
+      if (choice.trim() === '3') { ls.forEach(addRef); fitTo(ls[0].pts); persist(); return; }
+      snapshot();
+      var merged = [];
+      ls.forEach(function (l) { merged = merged.concat(l.pts); });
+      pts = choice.trim() === '2' ? pts.concat(merged) : merged;
+      if (choice.trim() !== '2' && !$('plan-name').value) $('plan-name').value = ls[0].name.replace(/\.(gpx|kml|geojson|json)$/i, '');
+      changed(); fitTo(pts);
+    }).catch(function (err) { toast('Could not read ' + f.name + ': ' + err.message, 6000); });
+  };
+  function fitTo(p) { if (p.length) map.fitBounds(L.latLngBounds(p), { padding: [30, 30] }); }
+
+  $('export').onclick = function () {
+    if (pts.length < 2) { toast('Nothing to export yet.'); return; }
+    loadDem(pts).then(function () {
+      var name = $('plan-name').value || 'Route';
+      var x = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="akkedis.github.io planner" xmlns="http://www.topografix.com/GPX/1/1">\n' +
+        '<metadata><name>' + escapeXml(name) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n<trk><name>' + escapeXml(name) + '</name><trkseg>\n';
+      pts.forEach(function (p) {
+        var e = elevSync(p[0], p[1]);
+        x += '<trkpt lat="' + p[0].toFixed(7) + '" lon="' + p[1].toFixed(7) + '">' + (isNaN(e) ? '' : '<ele>' + e.toFixed(1) + '</ele>') + '</trkpt>\n';
+      });
+      x += '</trkseg></trk>\n</gpx>\n';
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([x], { type: 'application/gpx+xml' }));
+      a.download = name.replace(/[^\w\- .]+/g, '_') + '.gpx';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    });
+  };
+
+  // ---- reference tracks ----
+  var refs = [];
+  var REF_COLORS = ['#1565c0', '#00838f', '#6a1b9a', '#ef6c00', '#2e7d32'];
+  function addRef(r) {
+    r.layer = L.polyline(r.pts, { color: REF_COLORS[refs.length % REF_COLORS.length], weight: 3, opacity: 0.8, dashArray: '8 4' })
+      .bindTooltip(escapeXml(r.name), { sticky: true }).addTo(map);
+    refs.push(r); renderRefs();
+  }
+  function renderRefs() {
+    var ul = $('ref-list'); ul.innerHTML = '';
+    $('ref-section').hidden = !refs.length;
+    refs.forEach(function (r, i) {
+      var li = document.createElement('li');
+      li.innerHTML = '<div class="li-top"><input type="checkbox" checked title="Show"><span class="name"></span></div><div class="li-btns">' +
+        '<button data-a="zoom">Zoom</button><button data-a="plan" title="Copy into the plan so you can edit it">Edit as plan</button><button data-a="del">Remove</button></div>';
+      li.querySelector('.name').textContent = r.name;
+      var cb = li.querySelector('input'); cb.checked = map.hasLayer(r.layer);
+      cb.onchange = function () { cb.checked ? r.layer.addTo(map) : map.removeLayer(r.layer); };
+      li.querySelector('[data-a=zoom]').onclick = function () { fitTo(r.pts); };
+      li.querySelector('[data-a=plan]').onclick = function () {
+        if (pts.length && !confirm('Replace the current plan with "' + r.name + '"? (You can undo.)')) return;
+        snapshot(); pts = r.pts.slice(); changed(); fitTo(pts);
+      };
+      li.querySelector('[data-a=del]').onclick = function () { map.removeLayer(r.layer); refs.splice(i, 1); renderRefs(); persist(); };
+      ul.appendChild(li);
+    });
+  }
+  (saved.refs || []).forEach(addRef);
+
+  // ======================================================================
+  //  Start-up
+  // ======================================================================
+  ready = true;
+  setMode(mode);
+  changed({});
+
+  Planner.elevation = { load: loadDem, at: elevSync };
+  Planner.getTrack = function () { return pts.slice(); };
+  Planner.stats = function () { return prof ? sectionStats(0, prof.d.length - 1) : null; };
+})();
