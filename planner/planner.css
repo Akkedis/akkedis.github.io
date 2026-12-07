@@ -51,12 +51,12 @@ footer { border-top: 1px solid #e3e3e3; padding-top: 8px; }
 .blend-multiply { mix-blend-mode: multiply; }
 
 /* track handles */
-.vtx { background: #fff; border: 2px solid #c2185b; border-radius: 50%; }
+.vtx { background: #fff; border: 2px solid var(--line-color, #c2185b); border-radius: 50%; }
 .vtx-sel { border-color: #1565c0; background: #bbdefb; }
 #sel-bar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 900; background: #fff; border: 1px solid #1565c0; border-radius: 4px; padding: 4px 8px; display: flex; gap: 6px; align-items: center; box-shadow: 0 1px 4px rgba(0,0,0,.25); white-space: nowrap; }
 #sel-bar button { padding: 1px 8px; }
 #sel-count { color: #1565c0; font-weight: 600; }
-.vtx-mid { background: rgba(255,255,255,.6); border: 1px solid #c2185b; border-radius: 50%; }
+.vtx-mid { background: rgba(255,255,255,.6); border: 1px solid var(--line-color, #c2185b); border-radius: 50%; }
 .vtx-start { background: #2e7d32; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 2px #000; }
 .vtx-end { background: #c62828; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 2px #000; }
 .hover-dot { background: #1565c0; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 3px #000; }

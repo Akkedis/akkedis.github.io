@@ -540,6 +540,7 @@
 
   function renderHandles() {
     handles.clearLayers();
+    if (activeHidden()) { if (selMarks) selMarks.clearLayers(); setHint('The line you are editing is hidden: tick it in the Lines list to see and edit it.'); return; }
     if (!pts.length) { setHint(); return; }
     var b = map.getBounds().pad(0.25), vis = [];
     for (var i = 0; i < pts.length; i++) if (b.contains(pts[i])) vis.push(i);
@@ -729,6 +730,7 @@
   }
   document.querySelectorAll('.modes button').forEach(function (b) { b.onclick = function () { setMode(b.dataset.mode); }; });
   function setHint(extra) {
+    if (activeHidden()) { $('hint').textContent = 'The line you are editing is hidden: tick it in the Lines list to see and edit it.'; return; }
     var h = !pts.length
       ? (mode === 'off' ? 'Choose Route or Straight, then click the map to set the start.' : 'Click the map to set the start.')
       : (mode === 'route' ? 'Click to route on to the next spot (Shift+click: straight). ' :
@@ -814,6 +816,7 @@
     if (Planner.clickHandler) { Planner.clickHandler(e); return; }
     if (datesMode) { imageryDates(e.latlng); return; }
     if (mode === 'off') return;
+    if (activeHidden()) { toast('The line you are editing is hidden. Tick it in the Lines list first.', 4000); return; }
     var p = ll(e.latlng), useRoute = (mode === 'route') !== !!(e.originalEvent && e.originalEvent.shiftKey);
     if (!pts.length || !useRoute) { snapshot(); pts.push(p); changed(); }
     else routeTo(p);
@@ -1369,6 +1372,16 @@
   var otherWidth = saved.otherWidth || 3;
   function lineById(id) { for (var i = 0; i < lines.length; i++) if (lines[i].id === id) return lines[i]; return null; }
   function activeLine() { return lineById(activeId); }
+  function activeHidden() { var al = typeof lines !== 'undefined' && lines ? activeLine() : null; return !!(al && !al.visible); }
+  /** The line being edited is drawn in its own colour (thicker, white edge, with handles); it can be hidden too. */
+  function applyActiveStyle() {
+    var al = activeLine(), col = al ? al.color : '#c2185b', hidden = activeHidden();
+    line.setStyle({ color: col }); pendingLine.setStyle({ color: col });
+    map.getContainer().style.setProperty('--line-color', col);
+    [casing, line].forEach(function (lay) { if (hidden) map.removeLayer(lay); else if (!map.hasLayer(lay)) lay.addTo(map); });
+    if (hidden) clearSelection(true);
+    renderHandles();
+  }
   function nextColor() {
     var used = lines.map(function (l) { return l.color; });
     for (var i = 0; i < LINE_COLORS.length; i++) if (used.indexOf(LINE_COLORS[i]) < 0) return LINE_COLORS[i];
@@ -1387,10 +1400,13 @@
     req.onerror = function () { reject(req.error); };
   });
   var linesSaveTimer;
-  function scheduleLinesSave() {
+  function flushLinesSave() { scheduleLinesSave(0); }
+  window.addEventListener('pagehide', function () { if (linesSaveTimer) flushLinesSave(); });
+  function scheduleLinesSave(delay) {
     if (!linesLoaded) return;
     clearTimeout(linesSaveTimer);
     linesSaveTimer = setTimeout(function () {
+      linesSaveTimer = null;
       linesDb.then(function (db) {
         var t = db.transaction('lines', 'readwrite'), st = t.objectStore('lines');
         st.clear();
@@ -1399,7 +1415,7 @@
                    visible: l.visible, inProfile: l.inProfile, order: i });
         });
       }).catch(function () { /* private mode: lines live for this visit only */ });
-    }, 400);
+    }, delay === undefined ? 400 : delay);
   }
 
   // ---- map display of the lines that are not being edited ----
@@ -1435,6 +1451,7 @@
     pts = next.pts.slice(); undoStack = next.undo || []; redoStack = next.redo || [];
     $('plan-name').value = next.name;
     showAllLines();
+    applyActiveStyle();
     changed();
     renderLines();
     if (pts.length > 1 && !map.getBounds().intersects(L.latLngBounds(pts))) fitTo(pts);
@@ -1515,9 +1532,11 @@
       li.querySelector('.name').textContent = l.name;
       li.querySelector('.stats').textContent = lineStatsText(l);
       var col = li.querySelector('input[type=color]'); col.value = l.color;
-      col.oninput = function () { l.color = col.value; showLine(l); drawChart(); scheduleLinesSave(); };
-      var vis = li.querySelector('.vis'); vis.checked = isActive || l.visible; vis.disabled = isActive;
-      vis.onchange = function () { l.visible = vis.checked; showLine(l); drawChart(); scheduleLinesSave(); };
+      col.oninput = function () { l.color = col.value; showLine(l); if (isActive) applyActiveStyle(); drawChart(); scheduleLinesSave(); };
+      col.onchange = flushLinesSave;
+      var vis = li.querySelector('.vis'); vis.checked = l.visible;
+      vis.title = isActive ? 'Show on the map (hide it temporarily while you look at other lines)' : 'Show on the map';
+      vis.onchange = function () { l.visible = vis.checked; showLine(l); if (isActive) applyActiveStyle(); drawChart(); flushLinesSave(); };
       var pr = li.querySelector('.prof');
       if (pr) {
         pr.checked = l.inProfile;
@@ -1649,7 +1668,7 @@
       $('plan-name').value = al.name;
       (saved.refs || []).forEach(function (r) { var l = makeLine(r.name, r.pts); lines.push(l); });
       linesLoaded = true;
-      showAllLines(); renderLines(); persist(); scheduleLinesSave();
+      showAllLines(); applyActiveStyle(); renderLines(); persist(); scheduleLinesSave();
       lines.forEach(function (l) { if (l.inProfile && l.id !== activeId) lineProfile(l).then(drawChart); });
     });
   }
