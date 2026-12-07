@@ -390,22 +390,75 @@
   //  Elevation from Terrarium terrain tiles (AWS open data)
   // ======================================================================
   var DEM_Z = 13, tileCache = {};
+  // Terrarium tiles are decoded straight from the PNG bytes, NOT through a canvas: several browsers (Brave, Firefox
+  // with fingerprinting protection, Safari in some modes) add random noise to canvas reads, and in this encoding a
+  // change of 1 in the red channel is 256 m of height.
+  function inflate(bytes) {
+    var ds = new DecompressionStream('deflate');   // zlib stream, as PNG uses
+    return new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer().then(function (b) { return new Uint8Array(b); });
+  }
+  function decodePng(buf) {
+    var d = new Uint8Array(buf), dv = new DataView(buf), pos = 8, w = 0, h = 0, ct = 0, bd = 0, idat = [], total = 0;
+    if (d[1] !== 0x50 || d[2] !== 0x4E || d[3] !== 0x47) return Promise.reject(new Error('not a PNG'));
+    while (pos < d.length) {
+      var len = dv.getUint32(pos), type = String.fromCharCode(d[pos + 4], d[pos + 5], d[pos + 6], d[pos + 7]);
+      if (type === 'IHDR') { w = dv.getUint32(pos + 8); h = dv.getUint32(pos + 12); bd = d[pos + 16]; ct = d[pos + 17]; if (d[pos + 20]) return Promise.reject(new Error('interlaced PNG')); }
+      else if (type === 'IDAT') { idat.push(d.subarray(pos + 8, pos + 8 + len)); total += len; }
+      else if (type === 'IEND') break;
+      pos += 12 + len;
+    }
+    if (bd !== 8 || (ct !== 2 && ct !== 6)) return Promise.reject(new Error('unsupported PNG type'));
+    var all = new Uint8Array(total), o = 0;
+    idat.forEach(function (c) { all.set(c, o); o += c.length; });
+    return inflate(all).then(function (raw) {
+      var bpp = ct === 6 ? 4 : 3, stride = w * bpp, out = new Uint8Array(h * stride), prev = new Uint8Array(stride);
+      for (var y = 0, p = 0; y < h; y++) {
+        var f = raw[p++], row = out.subarray(y * stride, (y + 1) * stride);
+        for (var x = 0; x < stride; x++) {
+          var v = raw[p++], a = x >= bpp ? row[x - bpp] : 0, b = prev[x], c = x >= bpp ? prev[x - bpp] : 0;
+          if (f === 1) v += a;
+          else if (f === 2) v += b;
+          else if (f === 3) v += (a + b) >> 1;
+          else if (f === 4) { var pp = a + b - c, pa = Math.abs(pp - a), pb = Math.abs(pp - b), pc = Math.abs(pp - c); v += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c); }
+          row[x] = v & 255;
+        }
+        prev = row;
+      }
+      return { w: w, h: h, bpp: bpp, data: out };
+    });
+  }
+  function decodeViaCanvas(blob) {   // fallback for browsers without DecompressionStream
+    return createImageBitmap(blob).then(function (bmp) {
+      var c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+      var g = c.getContext('2d'); g.drawImage(bmp, 0, 0);
+      return { w: bmp.width, h: bmp.height, bpp: 4, data: g.getImageData(0, 0, bmp.width, bmp.height).data, canvas: true };
+    });
+  }
+  /** Replace single pixels that stick out from all 8 neighbours by more than 40 m (canvas noise in the fallback). */
+  function despike(e) {
+    for (var y = 1; y < 255; y++) for (var x = 1; x < 255; x++) {
+      var i = y * 256 + x, v = e[i], lo = Infinity, hi = -Infinity, nb = [];
+      for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        var n = e[i + dy * 256 + dx]; nb.push(n); if (n < lo) lo = n; if (n > hi) hi = n;
+      }
+      if (v > hi + 40 || v < lo - 40) { nb.sort(function (a, b) { return a - b; }); e[i] = (nb[3] + nb[4]) / 2; }
+    }
+  }
   function demTile(x, y) {
     var key = x + '/' + y;
     if (!tileCache[key]) {
-      tileCache[key] = new Promise(function (resolve) {
-        var img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = function () {
-          var c = document.createElement('canvas'); c.width = c.height = 256;
-          var g = c.getContext('2d'); g.drawImage(img, 0, 0);
-          var d = g.getImageData(0, 0, 256, 256).data, e = new Float32Array(65536);
-          for (var i = 0; i < 65536; i++) e[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
-          tileCache[key].data = e; resolve(e);
-        };
-        img.onerror = function () { tileCache[key].data = null; resolve(null); };
-        img.src = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + DEM_Z + '/' + x + '/' + y + '.png';
-      });
+      var url = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + DEM_Z + '/' + x + '/' + y + '.png';
+      var p = fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); }).then(function (buf) {
+        return (typeof DecompressionStream === 'function' ? decodePng(buf) : Promise.reject(new Error('no DecompressionStream')))
+          .catch(function () { return decodeViaCanvas(new Blob([buf], { type: 'image/png' })); });
+      }).then(function (img) {
+        var e = new Float32Array(65536), d = img.data, bpp = img.bpp;
+        for (var i = 0; i < 65536; i++) e[i] = d[i * bpp] * 256 + d[i * bpp + 1] + d[i * bpp + 2] / 256 - 32768;
+        if (img.canvas) despike(e);
+        p.data = e; return e;
+      }).catch(function () { p.data = null; return null; });
+      tileCache[key] = p;
     }
     return tileCache[key];
   }
@@ -1292,14 +1345,28 @@
   };
   function fitTo(p) { if (p.length) map.fitBounds(L.latLngBounds(p), { padding: [30, 30] }); }
 
+  /** Height at distance d along the plan: from the profile (LiDAR-refined where available), else the DEM. */
+  function profileElevationAt(d, p) {
+    if (prof && prof.d.length && Math.abs(prof.d[prof.d.length - 1] - totalLength()) < 1) {
+      var j = lowerBound(prof.d, d);
+      if (j <= 0) return prof.e[0];
+      if (j >= prof.d.length) return prof.e[prof.e.length - 1];
+      var d0 = prof.d[j - 1], d1 = prof.d[j];
+      return prof.e[j - 1] + (prof.e[j] - prof.e[j - 1]) * ((d - d0) / ((d1 - d0) || 1));
+    }
+    return elevSync(p[0], p[1]);
+  }
+  function totalLength() { var t = 0; for (var i = 1; i < pts.length; i++) t += dist(pts[i - 1], pts[i]); return t; }
   $('export').onclick = function () {
     if (pts.length < 2) { toast('Nothing to export yet.'); return; }
     loadDem(pts).then(function () {
       var name = $('plan-name').value || 'Route';
       var x = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="akkedis.github.io planner" xmlns="http://www.topografix.com/GPX/1/1">\n' +
         '<metadata><name>' + escapeXml(name) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n<trk><name>' + escapeXml(name) + '</name><trkseg>\n';
-      pts.forEach(function (p) {
-        var e = elevSync(p[0], p[1]);
+      var cum = 0;
+      pts.forEach(function (p, i) {
+        if (i) cum += dist(pts[i - 1], p);
+        var e = profileElevationAt(cum, p);
         x += '<trkpt lat="' + p[0].toFixed(7) + '" lon="' + p[1].toFixed(7) + '">' + (isNaN(e) ? '' : '<ele>' + e.toFixed(1) + '</ele>') + '</trkpt>\n';
       });
       x += '</trkseg></trk>\n</gpx>\n';
