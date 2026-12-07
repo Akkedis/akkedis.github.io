@@ -5,7 +5,7 @@
 A separate page for planning hiking and mountain routes; `index.html` is unchanged.
 
 - Click to extend a line: **Route** (follows OpenStreetMap paths via BRouter), **Straight** (off-path), or **Off**. Hold Shift to use the other one for a single click.
-- Edit at any time: drag points, drag the small midpoint dots or click the line to add a point, right-click a point to delete it. Shift+drag or Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection), then move, delete, straighten or re-route them together.
+- Edit at any time: drag points, drag the small midpoint dots or click the line to add a point, right-click a point to delete it. Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection; Shift+drag is box zoom), then move, delete, straighten or re-route them together.
 - Elevation profile with distance, total ascent and descent, high and low points, gradient colours and a Naismith time estimate. Drag across the profile to select a section, then straighten or re-route it.
 - Heights come from SRTM (about 30 m) everywhere, refined with the City of Cape Town's 2025 LiDAR (2 m) inside the metro.
 - Imagery: City of Cape Town aerials (1926 to 2026), Esri (latest, plus the Wayback archive by date), Google, Bing and CD:NGI. A tool shows when the imagery at a spot was captured.

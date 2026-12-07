@@ -21,8 +21,8 @@
   // ======================================================================
   //  Map and layers
   // ======================================================================
-  // boxZoom off: Shift/Ctrl+drag selects points instead
-  var map = L.map('map', { zoomControl: true, maxZoom: 22, boxZoom: false });
+  // Shift+drag = Leaflet's box zoom; Ctrl+drag selects points (see boxSelect)
+  var map = L.map('map', { zoomControl: true, maxZoom: 22 });
   if (saved.view) map.setView(saved.view.c, saved.view.z);
   else map.setView([-33.8596, 19.1826], 12);
 
@@ -408,7 +408,7 @@
   }
   map.on('moveend', function () { renderHandles(); persist(); });
 
-  // ---- selecting several points: Shift+drag or Ctrl+drag a box; Ctrl+Shift+drag adds (Leaflet's Shift box-zoom is off) ----
+  // ---- selecting several points: Ctrl+drag a box (Cmd on a Mac); Ctrl+Shift+drag adds. Shift+drag stays box zoom ----
   var pointSel = new Set(), suppressClick = false;
   var selMarks = L.layerGroup().addTo(map);
   function renderPointSel(fast) {
@@ -457,9 +457,10 @@
   (function boxSelect() {
     var el = map.getContainer(), start = null, rect = null, additive = false;
     el.addEventListener('mousedown', function (e) {
-      if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey) || Planner.clickHandler) return;
+      if (e.button !== 0 || !(e.ctrlKey || e.metaKey) || Planner.clickHandler) return;
       if (e.target.closest('.leaflet-marker-icon, .leaflet-control, .leaflet-popup')) return;
-      start = map.mouseEventToContainerPoint(e); additive = (e.ctrlKey || e.metaKey) && e.shiftKey;   // Ctrl+Shift adds to the selection
+      start = map.mouseEventToContainerPoint(e); additive = e.shiftKey;   // Ctrl+Shift+drag adds to the selection
+      e.stopPropagation();          // keep Leaflet's Shift box-zoom and map dragging out of it
       map.dragging.disable();
     }, true);
     window.addEventListener('mousemove', function (e) {
@@ -529,7 +530,7 @@
       ? (mode === 'off' ? 'Choose Route or Straight, then click the map to set the start.' : 'Click the map to set the start.')
       : (mode === 'route' ? 'Click to route on to the next spot (Shift+click: straight). ' :
          mode === 'straight' ? 'Click to add a straight section (Shift+click: routed). ' : '') +
-        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more. Shift+drag or Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection); then drag one to move them all, or press Delete.';
+        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more. Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection), then drag one to move them all or press Delete. Shift+drag zooms to a box.';
     $('hint').textContent = h + (extra ? ' ' + extra : '');
   }
 
