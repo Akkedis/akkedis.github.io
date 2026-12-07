@@ -582,11 +582,12 @@
       line.setLatLngs(pts); casing.setLatLngs(pts);
     });
     m.on('dragend', function () { changed(group ? { keepSel: true } : null); group = null; });
-    m.on('contextmenu', function (e) {
-      L.DomEvent.preventDefault(e.originalEvent);
-      if (pointSel.size > 1 && pointSel.has(i)) deleteSelected(); else deletePoint(i);
+    m.on('contextmenu', function (e) { L.DomEvent.preventDefault(e.originalEvent); L.DomEvent.stop(e); pointMenu(i, e.originalEvent); });
+    m.on('click', function (e) {
+      L.DomEvent.stop(e);
+      if (measure.active) { addMeasurePoint(L.latLng(pts[i])); return; }
+      pointMenu(i, e.originalEvent);
     });
-    m.on('click', function (e) { L.DomEvent.stop(e); vertexMenu(i); });
   }
   function addMid(i) {
     var mid = [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2];
@@ -599,16 +600,19 @@
   function deletePoint(i) {
     snapshot(); pts.splice(i, 1); map.closePopup(); changed();
   }
-  function vertexMenu(i) {
-    var div = L.DomUtil.create('div', 'popup-actions');
-    var e = elevSync(pts[i][0], pts[i][1]);
-    div.innerHTML = '<div><b>Point ' + (i + 1) + ' of ' + pts.length + '</b>' + (isNaN(e) ? '' : ' &middot; ' + Math.round(e) + ' m') + '</div>';
-    function btn(label, fn) { var b = L.DomUtil.create('button', '', div); b.textContent = label; b.onclick = function () { map.closePopup(); fn(); }; }
-    btn('Delete this point', function () { deletePoint(i); });
-    if (i > 0) btn('Delete everything before this point', function () { snapshot(); pts.splice(0, i); changed(); });
-    if (i < pts.length - 1) btn('Delete everything after this point', function () { snapshot(); pts.splice(i + 1); changed(); });
-    if (i > 0 && i < pts.length - 1) btn('Make this the start (loop)', function () { snapshot(); pts = pts.slice(i).concat(pts.slice(1, i + 1)); changed(); });
-    L.popup({ offset: [0, -4] }).setLatLng(pts[i]).setContent(div).openOn(map);
+  function pointMenu(i, ev) {
+    var p = pts[i], e = elevSync(p[0], p[1]), many = pointSel.size > 1 && pointSel.has(i);
+    var items = [
+      many ? { label: 'Delete the ' + pointSel.size + ' selected points', icon: '✕', action: deleteSelected }
+           : { label: 'Delete this point', icon: '✕', action: function () { deletePoint(i); } },
+      { label: 'Delete everything before this point', icon: '⇤', disabled: i === 0, action: function () { snapshot(); pts.splice(0, i); changed(); } },
+      { label: 'Delete everything after this point', icon: '⇥', disabled: i === pts.length - 1, action: function () { snapshot(); pts.splice(i + 1); changed(); } },
+      { label: 'Make this the start (loop)', icon: '⟲', disabled: i === 0 || i === pts.length - 1, action: function () { snapshot(); pts = pts.slice(i).concat(pts.slice(1, i + 1)); changed(); } },
+      'sep',
+      { label: 'Measure distance from here', icon: '📏', action: function () { startMeasure(L.latLng(p)); } },
+      { label: 'Copy coordinates', icon: '📋', action: function () { copyText(p[0].toFixed(6) + ', ' + p[1].toFixed(6)); } }
+    ];
+    showMenu(ev, 'Point ' + (i + 1) + ' of ' + pts.length + (isNaN(e) ? '' : ' · ' + Math.round(e) + ' m'), items);
   }
   map.on('moveend', function () { renderHandles(); persist(); });
 
@@ -691,19 +695,164 @@
     });
   })();
 
-  // ---- right-click: never the browser menu; delete the nearest point if one is close ----
+  // ======================================================================
+  //  Right-click menu (instead of the browser's) and the measuring tool
+  // ======================================================================
+  var menuEl = document.createElement('div');
+  menuEl.id = 'ctx-menu'; menuEl.hidden = true; document.body.appendChild(menuEl);
+  L.DomEvent.disableClickPropagation(menuEl); L.DomEvent.disableScrollPropagation(menuEl);
+  function hideMenu() { menuEl.hidden = true; }
+  /** items: { label, icon, action, disabled, hint } or 'sep'. */
+  function showMenu(ev, header, items) {
+    menuEl.innerHTML = '';
+    if (header) { var h = document.createElement('div'); h.className = 'cm-head'; h.textContent = header; menuEl.appendChild(h); }
+    items.forEach(function (it) {
+      if (it === 'sep') { menuEl.appendChild(document.createElement('hr')); return; }
+      var b = document.createElement('button');
+      b.innerHTML = '<span class="cm-ic"></span><span class="cm-l"></span>' + (it.hint ? '<span class="cm-k"></span>' : '');
+      b.querySelector('.cm-ic').textContent = it.icon || '';
+      b.querySelector('.cm-l').textContent = it.label;
+      if (it.hint) b.querySelector('.cm-k').textContent = it.hint;
+      b.disabled = !!it.disabled;
+      b.onclick = function () { hideMenu(); it.action(); };
+      menuEl.appendChild(b);
+    });
+    menuEl.hidden = false;
+    var x = ev.clientX, y = ev.clientY, w = menuEl.offsetWidth, hgt = menuEl.offsetHeight;
+    menuEl.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
+    menuEl.style.top = Math.max(4, Math.min(y, window.innerHeight - hgt - 4)) + 'px';
+    return menuEl;
+  }
+  document.addEventListener('mousedown', function (e) { if (!menuEl.hidden && !menuEl.contains(e.target)) hideMenu(); }, true);
+  map.on('movestart zoomstart', hideMenu);
+  function copyText(t) {
+    (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(function () { toast('Copied: ' + t, 2500); },
+      function () { prompt('Copy:', t); });
+  }
+
   map.getContainer().addEventListener('contextmenu', function (e) { e.preventDefault(); });
   map.on('contextmenu', function (e) {
-    if (Planner.clickHandler || !pts.length) return;
-    var p = e.containerPoint, best = -1, bd = 14;
-    for (var j = 0; j < pts.length; j++) {
-      var d = map.latLngToContainerPoint(pts[j]).distanceTo(p);
-      if (d < bd) { bd = d; best = j; }
+    if (Planner.clickHandler) return;
+    var ev = e.originalEvent, ll0 = e.latlng;
+    // close to a point of the line being edited: point menu (tolerant of a near miss)
+    if (pts.length && !activeHidden()) {
+      var best = -1, bd = 14;
+      for (var j = 0; j < pts.length; j++) { var d = map.latLngToContainerPoint(pts[j]).distanceTo(e.containerPoint); if (d < bd) { bd = d; best = j; } }
+      if (best >= 0) { pointMenu(best, ev); return; }
     }
-    if (best >= 0) {
-      if (pointSel.size > 1 && pointSel.has(best)) deleteSelected(); else deletePoint(best);
+    var lat = ll0.lat, lng = ll0.lng, dec = lat.toFixed(6) + ', ' + lng.toFixed(6), dmsTxt = dms(lat, 'N', 'S') + ' ' + dms(lng, 'E', 'W');
+    var hidden = activeHidden(), items = [];
+    if (measure.pts.length) {
+      if (measure.active) items.push({ label: 'Finish measuring', icon: '✔', hint: 'Enter', action: finishMeasure });
+      items.push({ label: 'Clear the measurement', icon: '✕', hint: 'Esc', action: clearMeasure });
+      items.push('sep');
     }
+    items.push({ label: 'Measure distance from here', icon: '📏', hint: 'M', action: function () { startMeasure(ll0); } });
+    items.push('sep');
+    items.push({ label: pts.length ? 'Route here (from the end of the line)' : 'Start the line here', icon: '🧭', disabled: hidden,
+                 action: function () { var q = ll(ll0); if (!pts.length) { snapshot(); pts.push(q); changed(); } else routeTo(q); } });
+    items.push({ label: 'Straight line here', icon: '✏️', disabled: hidden || !pts.length,
+                 action: function () { snapshot(); pts.push(ll(ll0)); changed(); } });
+    items.push({ label: 'Start a new line here', icon: '➕', action: function () {
+      var l = makeLine('Route ' + (lines.length + 1), [ll(ll0)]); lines.push(l); activate(l.id); scheduleLinesSave(); } });
+    items.push('sep');
+    items.push({ label: 'Copy coordinates (' + lat.toFixed(5) + ', ' + lng.toFixed(5) + ')', icon: '📋', action: function () { copyText(dec); } });
+    items.push({ label: 'Copy as ' + dmsTxt, icon: '📋', action: function () { copyText(dmsTxt); } });
+    items.push({ label: 'Imagery dates here', icon: '📅', action: function () { imageryDates(ll0); } });
+    items.push({ label: 'Zoom in here', icon: '🔍', action: function () { map.setView(ll0, Math.min(map.getMaxZoom(), map.getZoom() + 2)); } });
+    items.push('sep');
+    items.push({ label: 'Open this spot in Google Maps', icon: '🌍', action: function () { window.open('https://www.google.com/maps/search/?api=1&query=' + lat.toFixed(6) + ',' + lng.toFixed(6), '_blank', 'noopener'); } });
+    items.push({ label: 'Open this spot in OpenStreetMap', icon: '🗺️', action: function () { window.open('https://www.openstreetmap.org/?mlat=' + lat.toFixed(6) + '&mlon=' + lng.toFixed(6) + '#map=17/' + lat.toFixed(5) + '/' + lng.toFixed(5), '_blank', 'noopener'); } });
+    var el = elevSync(lat, lng), head = dec + (isNaN(el) ? '' : ' · ' + Math.round(el) + ' m');
+    var menu = showMenu(ev, head, items);
+    if (isNaN(el)) loadDem([[lat, lng]]).then(function () {
+      var e2 = elevSync(lat, lng), h = menu.querySelector('.cm-head');
+      if (!isNaN(e2) && h && !menuEl.hidden) h.textContent = dec + ' · ' + Math.round(e2) + ' m';
+    });
   });
+
+  // ---- measuring: click along; nothing is added to your lines ----
+  var measure = { active: false, pts: [], layer: L.layerGroup().addTo(map), rubber: null };
+  var measureLine = L.polyline([], { color: '#111', weight: 2.5, dashArray: '6 5', interactive: false });
+  var rubber = L.polyline([], { color: '#111', weight: 1.5, dashArray: '3 5', interactive: false });
+  function startMeasure(at) {
+    clearMeasure();
+    measure.active = true;
+    measureLine.addTo(measure.layer); rubber.addTo(measure.layer);
+    map.doubleClickZoom.disable();
+    $('map').classList.add('mode-measure');
+    addMeasurePoint(at);
+    toast('Measuring: click to add points. Double-click, Enter or right-click to finish; Esc to clear.', 5000);
+  }
+  function addMeasurePoint(at) {
+    measure.pts.push(at);
+    L.circleMarker(at, { radius: 3.5, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(measure.layer);
+    measureLine.setLatLngs(measure.pts);
+    updateMeasureBox();
+  }
+  function finishMeasure() {
+    measure.active = false; rubber.setLatLngs([]);
+    map.doubleClickZoom.enable();
+    $('map').classList.remove('mode-measure');
+    updateMeasureBox();
+  }
+  function clearMeasure() {
+    if (measure.active) finishMeasure();
+    measure.pts = []; measure.layer.clearLayers(); measureLine.setLatLngs([]); rubber.setLatLngs([]);
+    $('measure-box').hidden = true;
+  }
+  function pathLen(a) { var t = 0; for (var i = 1; i < a.length; i++) t += a[i - 1].distanceTo(a[i]); return t; }
+  function bearing(a, b) {
+    var f1 = a.lat * RAD, f2 = b.lat * RAD, dl = (b.lng - a.lng) * RAD;
+    var y = Math.sin(dl) * Math.cos(f2), x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+    return (Math.atan2(y, x) / RAD + 360) % 360;
+  }
+  var measureToken = 0;
+  function updateMeasureBox(cursor) {
+    var mp = measure.pts, box = $('measure-box');
+    if (!mp.length) { box.hidden = true; return; }
+    var all = cursor ? mp.concat([cursor]) : mp, total = pathLen(all);
+    var last = all.length > 1 ? all[all.length - 2].distanceTo(all[all.length - 1]) : 0;
+    var html = '<b>' + fmtKm(total) + '</b>';
+    if (all.length > 2) html += ' &middot; last leg ' + fmtKm(last) + ' &middot; straight line ' + fmtKm(all[0].distanceTo(all[all.length - 1]));
+    if (all.length > 1) html += ' &middot; bearing ' + Math.round(bearing(all[all.length - 2], all[all.length - 1])) + '°';
+    var e0 = elevSync(all[0].lat, all[0].lng), e1 = elevSync(all[all.length - 1].lat, all[all.length - 1].lng);
+    if (all.length > 1 && !isNaN(e0) && !isNaN(e1)) html += ' &middot; height ' + (e1 >= e0 ? '+' : '') + Math.round(e1 - e0) + ' m';
+    html += ' <span id="measure-climb"></span>';
+    html += measure.active ? ' <button id="m-finish">Finish</button>' : '';
+    html += ' <button id="m-clear">Clear</button>';
+    box.innerHTML = html; box.hidden = false;
+    if ($('m-finish')) $('m-finish').onclick = finishMeasure;
+    $('m-clear').onclick = clearMeasure;
+    // ascent / descent along the measured line (not for the moving cursor leg, to keep it light)
+    if (!cursor && mp.length > 1) {
+      var tok = ++measureToken, r = resample(mp.map(ll));
+      loadDem(r.p).then(function () {
+        if (tok !== measureToken) return;
+        var e = r.p.map(function (q) { return elevSync(q[0], q[1]); });
+        if (e.some(isNaN)) return;
+        var c = climb(e, 0, e.length - 1), el = $('measure-climb');
+        if (el) el.innerHTML = '&middot; ↑' + Math.round(c.up) + ' m ↓' + Math.round(c.down) + ' m';
+      });
+    }
+  }
+  map.on('mousemove', function (e) {
+    lastMouse = e.latlng;
+    if (!measure.active || !measure.pts.length) return;
+    rubber.setLatLngs([measure.pts[measure.pts.length - 1], e.latlng]);
+    updateMeasureBox(e.latlng);
+  });
+  map.on('dblclick', function () {
+    if (!measure.active) return;
+    // the two clicks of a double-click each added a point: drop the duplicates at the end
+    var mp = measure.pts;
+    while (mp.length > 1 && map.latLngToContainerPoint(mp[mp.length - 1]).distanceTo(map.latLngToContainerPoint(mp[mp.length - 2])) < 6) mp.pop();
+    measure.layer.clearLayers(); measureLine.addTo(measure.layer); rubber.addTo(measure.layer);
+    mp.forEach(function (q) { L.circleMarker(q, { radius: 3.5, color: '#111', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(measure.layer); });
+    measureLine.setLatLngs(mp);
+    finishMeasure();
+  });
+  var lastMouse = null;
 
   // ---- clicking the line (in any mode) inserts a point there ----
   function nearestOnTrack(latlng) {
@@ -717,6 +866,7 @@
   }
   line.on('click', function (e) {
     L.DomEvent.stop(e);
+    if (measure.active) { addMeasurePoint(e.latlng); return; }
     var n = nearestOnTrack(e.latlng); if (n.i < 0) return;
     snapshot(); pts.splice(n.i + 1, 0, ll(map.layerPointToLatLng(n.pt))); changed();
   });
@@ -735,7 +885,7 @@
       ? (mode === 'off' ? 'Choose Route or Straight, then click the map to set the start.' : 'Click the map to set the start.')
       : (mode === 'route' ? 'Click to route on to the next spot (Shift+click: straight). ' :
          mode === 'straight' ? 'Click to add a straight section (Shift+click: routed). ' : '') +
-        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more. Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection), then drag one to move them all or press Delete. Shift+drag zooms to a box.';
+        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click anywhere for tools (measure, copy coordinates, imagery dates...); right-click or click a point for point options. Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection), then drag one to move them all or press Delete. Shift+drag zooms to a box.';
     $('hint').textContent = h + (extra ? ' ' + extra : '');
   }
 
@@ -814,6 +964,7 @@
   map.on('click', function (e) {
     if (suppressClick) { suppressClick = false; return; }
     if (Planner.clickHandler) { Planner.clickHandler(e); return; }
+    if (measure.active) { addMeasurePoint(e.latlng); return; }
     if (datesMode) { imageryDates(e.latlng); return; }
     if (mode === 'off') return;
     if (activeHidden()) { toast('The line you are editing is hidden. Tick it in the Lines list first.', 4000); return; }
@@ -838,7 +989,13 @@
     else if (e.key === 'o' || e.key === 'O') setMode('off');
     else if (e.key === 's' || e.key === 'S') setMode('straight');
     else if (e.key === 'r' || e.key === 'R') setMode('route');
-    else if (e.key === 'Escape') { map.closePopup(); setDatesMode(false); clearPointSel(); }
+    else if (e.key === 'Escape') {
+      if (!menuEl.hidden) { hideMenu(); return; }
+      if (measure.pts.length) { clearMeasure(); return; }
+      map.closePopup(); setDatesMode(false); clearPointSel();
+    }
+    else if (e.key === 'Enter' && measure.active) finishMeasure();
+    else if ((e.key === 'm' || e.key === 'M') && lastMouse) startMeasure(lastMouse);
     else if ((e.key === 'Delete' || e.key === 'Backspace') && pointSel.size) { e.preventDefault(); deleteSelected(); }
   });
 

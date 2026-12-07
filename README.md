@@ -12,5 +12,6 @@ A separate page for planning hiking and mountain routes; `index.html` is unchang
 - Strava global heatmap as a reference overlay (detailed if you are logged in to Strava in the same browser, otherwise the public low-detail version).
 - Your own maps: GeoTIFFs (e.g. Slingsby digital maps) and images with world files line up automatically; plain scans are placed with control points. Maps stay in the browser and are never uploaded.
 - Optional routing along `access=private` paths (e.g. club huts), using the relaxed BRouter profiles in `planner/profiles/`.
+- Right-click menu: measure distance (also the M key), route or draw to the spot, start a new line there, copy coordinates, imagery dates, open the spot in Google Maps or OpenStreetMap. Right-click a point for point options.
 - Lines: several routes and tracks at once, like layers. Tick which ones to show, click Edit on the one to work on (each keeps its own undo history), give each a colour, overlay their elevation profiles, duplicate a line to try a variant. Recorded tracks show their date and duration.
 - Import GPX, KML and GeoJSON (several files at once); export any line as GPX. Files can be dropped anywhere on the page: tracks become lines, map images (with their side files) go to My scanned maps.

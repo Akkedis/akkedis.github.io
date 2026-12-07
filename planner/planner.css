@@ -41,7 +41,7 @@ footer { border-top: 1px solid #e3e3e3; padding-top: 8px; }
 /* ---------- map area ---------- */
 #main { flex: 1; position: relative; display: flex; flex-direction: column; min-width: 0; }
 #map { flex: 1; min-height: 0; }
-#map.mode-straight, #map.mode-route, #map.mode-dates, #map.mode-gcp { cursor: crosshair; }
+#map.mode-straight, #map.mode-route, #map.mode-dates, #map.mode-gcp, #map.mode-measure, #map.mode-measure .leaflet-interactive { cursor: crosshair; }
 #map .leaflet-marker-draggable { cursor: move; }
 #readout { background: rgba(255,255,255,.85); padding: 2px 6px; border-radius: 3px; font-size: 12px; pointer-events: none; font-variant-numeric: tabular-nums; }
 #toast { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 1000; background: #333; color: #fff; padding: 6px 12px; border-radius: 4px; max-width: 80%; }
@@ -112,3 +112,16 @@ body.gr-open #main { margin-right: min(46vw, 640px); }
 #drop-overlay { position: fixed; inset: 0; z-index: 3000; background: rgba(194,24,91,.12); border: 4px dashed #c2185b; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 #drop-overlay div { background: #fff; padding: 16px 24px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,.25); font-size: 20px; text-align: center; color: #c2185b; }
 #drop-overlay small { display: block; margin-top: 6px; font-size: 13px; color: #555; }
+
+/* right-click menu */
+#ctx-menu { position: fixed; z-index: 4000; background: #fff; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.25); padding: 4px 0; min-width: 240px; font-size: 13px; }
+#ctx-menu .cm-head { padding: 4px 12px 6px; color: #666; font-size: 12px; border-bottom: 1px solid #eee; margin-bottom: 2px; font-variant-numeric: tabular-nums; }
+#ctx-menu button { display: flex; width: 100%; align-items: center; gap: 8px; border: none; border-radius: 0; background: none; padding: 5px 12px; text-align: left; }
+#ctx-menu button:hover:not(:disabled) { background: #f3e5ec; }
+#ctx-menu .cm-ic { width: 18px; text-align: center; flex: none; }
+#ctx-menu .cm-l { flex: 1; }
+#ctx-menu .cm-k { color: #999; font-size: 11px; }
+#ctx-menu hr { border: none; border-top: 1px solid #eee; margin: 3px 0; }
+/* measuring */
+#measure-box { position: absolute; top: 100px; left: 50%; transform: translateX(-50%); z-index: 900; background: rgba(255,255,255,.95); border: 1px solid #111; border-radius: 4px; padding: 4px 10px; font-size: 13px; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.25); font-variant-numeric: tabular-nums; }
+#measure-box button { padding: 0 6px; font-size: 12px; margin-left: 4px; }
