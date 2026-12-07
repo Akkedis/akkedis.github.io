@@ -274,8 +274,9 @@
     $('gr-opacity').value = rec.opacity;
     setTimeout(function () { map.invalidateSize(); }, 50);
     if (!imgMap) {
-      imgMap = L.map('gr-image', { crs: L.CRS.Simple, minZoom: -8, maxZoom: 3, zoomSnap: 0.25, attributionControl: false });
+      imgMap = L.map('gr-image', { crs: L.CRS.Simple, minZoom: -8, maxZoom: 3, zoomSnap: 0, zoomDelta: 0.5, wheelPxPerZoomLevel: 120, attributionControl: false });
       imgMarkers.addTo(imgMap);
+      imgMap.on('move zoomend', syncMapToImage);
       imgMap.on('click', function (e) {
         var u = e.latlng.lng, v = -e.latlng.lat;
         if (u < 0 || v < 0 || u > editing.w || v > editing.h) return;
@@ -288,14 +289,15 @@
     // tiles from a pyramid of smaller copies: smooth zooming even for very large scans
     if (!rec.bmp) rec.bmp = createImageBitmap(rec.blob).catch(function () { P.toast('This image is too large for the browser.', 6000); return null; });
     imgLayer = new Warp.ImageLayer(rec.bmp, rec.w, rec.h).addTo(imgMap);
-    setTimeout(function () { imgMap.invalidateSize(); imgMap.fitBounds(b); }, 60);
+    setTimeout(function () { imgMap.invalidateSize(); if (followOn()) startFollow(); else imgMap.fitBounds(b); }, 60);
     mapMarkers.addTo(map);
     P.clickHandler = function (e) {
       if (!pending) { P.toast('First click the point on the scanned map (right-hand panel).'); return; }
       addGcp(e.latlng.lat, e.latlng.lng);
     };
     $('map').classList.add('mode-gcp');
-    renderMarkers(); renderTable(); step();
+    lastUV = null; $('gr-follow').checked = false;
+    renderMarkers(); renderTable(); step(); updateFollowBox();
   }
   function closeEditor() {
     if (!editing) return;
@@ -308,6 +310,68 @@
     renderList();
   }
   $('gr-close').onclick = closeEditor;
+
+  // ---------------- keep the scan and the main map on the same spot and scale ----------------
+  var syncing = false, lastUV = null, MERC = L.CRS.EPSG3857;
+  function followOn() { return !!(editing && editing.fit && imgMap && $('gr-follow').checked); }
+  function metresPerScreenPx(lat, z) { return 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, z); }
+  function metresPerImgPx(u, v) {
+    var T = editing.fit.T, a = T(u, v);
+    return (a.distanceTo(T(u + 20, v)) + a.distanceTo(T(u, v + 20))) / 40;
+  }
+  /** Image pixel at a map position: Newton's method on the fitted transform (works for every correction type). */
+  function llToImg(ll) {
+    var T = editing.fit.T, target = MERC.project(ll), uv = lastUV ? lastUV.slice() : [editing.w / 2, editing.h / 2];
+    for (var it = 0; it < 25; it++) {
+      var p = MERC.project(T(uv[0], uv[1])), pu = MERC.project(T(uv[0] + 1, uv[1])), pv = MERC.project(T(uv[0], uv[1] + 1));
+      var a = pu.x - p.x, b = pv.x - p.x, c = pu.y - p.y, d = pv.y - p.y, det = a * d - b * c;
+      if (!det) break;
+      var ex = target.x - p.x, ey = target.y - p.y, du = (d * ex - b * ey) / det, dv = (-c * ex + a * ey) / det;
+      uv[0] += du; uv[1] += dv;
+      if (Math.abs(du) + Math.abs(dv) < 0.05) break;
+    }
+    return isFinite(uv[0]) && isFinite(uv[1]) ? uv : null;
+  }
+  /** Start following: if the main map is not over the scanned map, go there first. */
+  function startFollow() {
+    if (!followOn()) return;
+    var T = editing.fit.T, w = editing.w, h = editing.h;
+    var bounds = L.latLngBounds([T(0, 0), T(w, 0), T(w, h), T(0, h), T(w / 2, h / 2)]);
+    if (!bounds.contains(map.getCenter())) { lastUV = null; map.fitBounds(bounds, { animate: false }); }
+    syncImageToMap();
+  }
+  function clampZ(m, z) { return Math.max(m.getMinZoom(), Math.min(m.getMaxZoom(), z)); }
+  function syncImageToMap() {
+    if (!followOn() || syncing) return;
+    var c = map.getCenter(), uv = llToImg(c);
+    if (!uv) return;
+    lastUV = uv;
+    var z = Math.log2(metresPerImgPx(uv[0], uv[1]) / metresPerScreenPx(c.lat, map.getZoom()));
+    syncing = true;
+    try { imgMap.setView(uvToLL(uv[0], uv[1]), clampZ(imgMap, z), { animate: false }); } finally { syncing = false; }
+  }
+  function syncMapToImage() {
+    if (!followOn() || syncing) return;
+    var c = imgMap.getCenter(), u = c.lng, v = -c.lat, ll = editing.fit.T(u, v);
+    lastUV = [u, v];
+    var mScreen = metresPerImgPx(u, v) / Math.pow(2, imgMap.getZoom());
+    var z = Math.log2(156543.03392 * Math.cos(ll.lat * Math.PI / 180) / mScreen);
+    syncing = true;
+    try { map.setView(ll, clampZ(map, z), { animate: false }); } finally { syncing = false; }
+  }
+  map.on('move zoomend', syncImageToMap);
+  $('gr-follow').onchange = function () {
+    if (editing) editing.followTouched = true;
+    if (this.checked) startFollow();
+  };
+  function updateFollowBox() {
+    var box = $('gr-follow'), ok = !!(editing && editing.fit);
+    box.disabled = !ok;
+    box.parentElement.title = ok ? 'Pan or zoom either view and the other follows to the same spot and scale' : 'Add at least 2 control points first';
+    // switch on by itself once the fit is reliable (3 points), unless you have turned it off
+    if (ok && !editing.followTouched && editing.gcps.length >= 3 && !box.checked) { box.checked = true; startFollow(); }
+    if (!ok) box.checked = false;
+  }
   $('gr-method').onchange = function () { if (!editing) return; editing.method = this.value; refresh(); };
   $('gr-opacity').oninput = function () {
     if (!editing) return;
@@ -340,7 +404,7 @@
   $('gr-coord').onkeydown = function (e) { if (e.key === 'Enter') $('gr-coord-go').click(); };
 
   function refresh() {
-    updateOverlay(editing); renderMarkers(); renderTable(); step(); save(editing); renderList();
+    updateOverlay(editing); renderMarkers(); renderTable(); step(); save(editing); renderList(); updateFollowBox();
   }
   function renderMarkers() {
     imgMarkers.clearLayers(); mapMarkers.clearLayers();
