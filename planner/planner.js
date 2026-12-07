@@ -21,7 +21,8 @@
   // ======================================================================
   //  Map and layers
   // ======================================================================
-  var map = L.map('map', { zoomControl: true, maxZoom: 22 });
+  // boxZoom off: Shift/Ctrl+drag selects points instead
+  var map = L.map('map', { zoomControl: true, maxZoom: 22, boxZoom: false });
   if (saved.view) map.setView(saved.view.c, saved.view.z);
   else map.setView([-33.8596, 19.1826], 12);
 
@@ -315,6 +316,7 @@
   var handles = L.layerGroup().addTo(map);
 
   function changed(opts) {
+    if (!(opts && opts.keepSel)) clearPointSel(true);
     line.setLatLngs(pts); casing.setLatLngs(pts);
     renderHandles();
     updateButtons();
@@ -331,7 +333,7 @@
   // ---- handles ----
   var MAX_HANDLES = 400;
   function icon(cls, size) { return L.divIcon({ className: cls, iconSize: [size, size] }); }
-  var ICONS = { v: icon('vtx', 10), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
+  var ICONS = { v: icon('vtx', 10), vSel: icon('vtx vtx-sel', 12), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
 
   function renderHandles() {
     handles.clearLayers();
@@ -344,7 +346,8 @@
       vis.forEach(function (i) {
         // skip handles crowded within ~14 px of the previous one (routed paths are dense); zoom in to reach them
         var px = map.latLngToLayerPoint(pts[i]);
-        if (i !== 0 && i !== pts.length - 1 && (!lastShown || lastShown.distanceTo(px) >= 14)) { addVertex(i, ICONS.v); lastShown = px; }
+        var isSel = pointSel.has(i);
+        if (i !== 0 && i !== pts.length - 1 && (isSel || !lastShown || lastShown.distanceTo(px) >= 14)) { addVertex(i, isSel ? ICONS.vSel : ICONS.v); lastShown = px; }
         if (i + 1 < pts.length) {
           var a = map.latLngToLayerPoint(pts[i]), c = map.latLngToLayerPoint(pts[i + 1]);
           if (a.distanceTo(c) > 28) addMid(i);
@@ -353,14 +356,32 @@
     }
     addVertex(0, ICONS.start);
     if (pts.length > 1) addVertex(pts.length - 1, ICONS.end);
+    renderPointSel();
     setHint(!showAll ? 'Zoom in to see and drag individual points.' : '');
   }
   function addVertex(i, ic) {
     var m = L.marker(pts[i], { icon: ic, draggable: true, keyboard: false, autoPan: true, bubblingMouseEvents: false }).addTo(handles);
-    m.on('dragstart', snapshot);
-    m.on('drag', function (e) { pts[i] = ll(e.latlng); line.setLatLngs(pts); casing.setLatLngs(pts); });
-    m.on('dragend', function () { changed(); });
-    m.on('contextmenu', function (e) { L.DomEvent.preventDefault(e.originalEvent); deletePoint(i); });
+    var group = null;   // when dragging a selected point, all selected points move together
+    m.on('dragstart', function () {
+      snapshot();
+      if (pointSel.has(i) && pointSel.size > 1) {
+        group = { start: map.latLngToLayerPoint(pts[i]), orig: {} };
+        pointSel.forEach(function (j) { group.orig[j] = map.latLngToLayerPoint(pts[j]); });
+      } else group = null;
+    });
+    m.on('drag', function (e) {
+      if (group) {
+        var d = map.latLngToLayerPoint(e.latlng).subtract(group.start);
+        pointSel.forEach(function (j) { pts[j] = ll(map.layerPointToLatLng(group.orig[j].add(d))); });
+        renderPointSel(true);
+      } else pts[i] = ll(e.latlng);
+      line.setLatLngs(pts); casing.setLatLngs(pts);
+    });
+    m.on('dragend', function () { changed(group ? { keepSel: true } : null); group = null; });
+    m.on('contextmenu', function (e) {
+      L.DomEvent.preventDefault(e.originalEvent);
+      if (pointSel.size > 1 && pointSel.has(i)) deleteSelected(); else deletePoint(i);
+    });
     m.on('click', function (e) { L.DomEvent.stop(e); vertexMenu(i); });
   }
   function addMid(i) {
@@ -386,6 +407,98 @@
     L.popup({ offset: [0, -4] }).setLatLng(pts[i]).setContent(div).openOn(map);
   }
   map.on('moveend', function () { renderHandles(); persist(); });
+
+  // ---- selecting several points: Shift+drag (or Ctrl+drag) a box ----
+  var pointSel = new Set(), suppressClick = false;
+  var selMarks = L.layerGroup().addTo(map);
+  function renderPointSel(fast) {
+    selMarks.clearLayers();
+    if (!pointSel.size) { $('sel-bar').hidden = true; return; }
+    pointSel.forEach(function (j) {
+      if (pts[j]) L.circleMarker(pts[j], { radius: 4, color: '#1565c0', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(selMarks);
+    });
+    if (fast) return;
+    var idx = Array.from(pointSel).sort(function (a, b) { return a - b; });
+    $('sel-count').textContent = pointSel.size + ' point' + (pointSel.size > 1 ? 's' : '') + ' selected';
+    var span = idx[idx.length - 1] - idx[0] >= 1;
+    $('sel-pts-straight').disabled = $('sel-pts-route').disabled = !span;
+    $('sel-bar').hidden = false;
+  }
+  function clearPointSel(silent) {
+    if (!pointSel.size) return;
+    pointSel.clear();
+    if (!silent) renderHandles(); else { selMarks.clearLayers(); $('sel-bar').hidden = true; }
+  }
+  function deleteSelected() {
+    if (!pointSel.size) return;
+    snapshot();
+    pts = pts.filter(function (_, j) { return !pointSel.has(j); });
+    changed();
+  }
+  /** Replace the points strictly between the first and last selected point with a straight or routed line. */
+  function replaceSelectedSpan(route) {
+    var idx = Array.from(pointSel).sort(function (a, b) { return a - b; });
+    var i0 = idx[0], i1 = idx[idx.length - 1];
+    if (i1 <= i0) return;
+    var A = pts[i0], B = pts[i1];
+    var go = function (middle) { snapshot(); pts = pts.slice(0, i0 + 1).concat(middle, pts.slice(i1)); changed(); };
+    if (!route) { go([]); return; }
+    toast('Routing…', 15000);
+    brouter(A, B).then(function (c) {
+      if (c.warning) toast(c.warning, 8000); else $('toast').hidden = true;
+      go(c.slice(0, -1).filter(function (q) { return dist(q, A) > 0.5; }));
+    }).catch(function (err) { toast('No route found: ' + err.message, 6000); });
+  }
+  $('sel-pts-del').onclick = deleteSelected;
+  $('sel-pts-straight').onclick = function () { replaceSelectedSpan(false); };
+  $('sel-pts-route').onclick = function () { replaceSelectedSpan(true); };
+  $('sel-pts-clear').onclick = function () { clearPointSel(); };
+
+  (function boxSelect() {
+    var el = map.getContainer(), start = null, rect = null, additive = false;
+    el.addEventListener('mousedown', function (e) {
+      if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey) || Planner.clickHandler) return;
+      if (e.target.closest('.leaflet-marker-icon, .leaflet-control, .leaflet-popup')) return;
+      start = map.mouseEventToContainerPoint(e); additive = e.ctrlKey || e.metaKey;
+      map.dragging.disable();
+    }, true);
+    window.addEventListener('mousemove', function (e) {
+      if (!start) return;
+      var p = map.mouseEventToContainerPoint(e);
+      if (!rect && p.distanceTo(start) < 5) return;
+      var b = L.latLngBounds(map.containerPointToLatLng(start), map.containerPointToLatLng(p));
+      if (!rect) rect = L.rectangle(b, { color: '#1565c0', weight: 1, dashArray: '4 4', fillOpacity: 0.08, interactive: false }).addTo(map);
+      else rect.setBounds(b);
+    });
+    window.addEventListener('mouseup', function () {
+      if (!start) return;
+      map.dragging.enable();
+      if (rect) {
+        var b = rect.getBounds(); map.removeLayer(rect); rect = null;
+        if (!additive) pointSel.clear();
+        pts.forEach(function (q, j) { if (b.contains(q)) pointSel.add(j); });
+        suppressClick = true;              // the click that follows the drag must not add a point
+        setTimeout(function () { suppressClick = false; }, 300);
+        renderHandles();
+        if (!pointSel.size) toast('No points inside that box.', 2500);
+      }
+      start = null;
+    });
+  })();
+
+  // ---- right-click: never the browser menu; delete the nearest point if one is close ----
+  map.getContainer().addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  map.on('contextmenu', function (e) {
+    if (Planner.clickHandler || !pts.length) return;
+    var p = e.containerPoint, best = -1, bd = 14;
+    for (var j = 0; j < pts.length; j++) {
+      var d = map.latLngToContainerPoint(pts[j]).distanceTo(p);
+      if (d < bd) { bd = d; best = j; }
+    }
+    if (best >= 0) {
+      if (pointSel.size > 1 && pointSel.has(best)) deleteSelected(); else deletePoint(best);
+    }
+  });
 
   // ---- clicking the line (in any mode) inserts a point there ----
   function nearestOnTrack(latlng) {
@@ -416,7 +529,7 @@
       ? (mode === 'off' ? 'Choose Route or Straight, then click the map to set the start.' : 'Click the map to set the start.')
       : (mode === 'route' ? 'Click to route on to the next spot (Shift+click: straight). ' :
          mode === 'straight' ? 'Click to add a straight section (Shift+click: routed). ' : '') +
-        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more.';
+        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more. Shift+drag a box to select several points.';
     $('hint').textContent = h + (extra ? ' ' + extra : '');
   }
 
@@ -493,6 +606,7 @@
   // ---- map clicks ----
   var Planner = window.Planner = { map: map, toast: toast, parseCoord: parseCoord, layerControl: layerControl, clickHandler: null, dms: dms };
   map.on('click', function (e) {
+    if (suppressClick) { suppressClick = false; return; }
     if (Planner.clickHandler) { Planner.clickHandler(e); return; }
     if (datesMode) { imageryDates(e.latlng); return; }
     if (mode === 'off') return;
@@ -517,7 +631,8 @@
     else if (e.key === 'o' || e.key === 'O') setMode('off');
     else if (e.key === 's' || e.key === 'S') setMode('straight');
     else if (e.key === 'r' || e.key === 'R') setMode('route');
-    else if (e.key === 'Escape') { map.closePopup(); setDatesMode(false); }
+    else if (e.key === 'Escape') { map.closePopup(); setDatesMode(false); clearPointSel(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && pointSel.size) { e.preventDefault(); deleteSelected(); }
   });
 
   // ======================================================================

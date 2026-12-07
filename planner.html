@@ -94,6 +94,13 @@
     <div id="map"></div>
     <div id="readout"></div>
     <div id="toast" hidden></div>
+    <div id="sel-bar" hidden>
+      <span id="sel-count"></span>
+      <button id="sel-pts-del" title="Delete the selected points (Delete key)">Delete</button>
+      <button id="sel-pts-straight" title="Replace everything between the first and last selected point with a straight line">Straighten</button>
+      <button id="sel-pts-route" title="Replace everything between the first and last selected point with a routed path">Re-route</button>
+      <button id="sel-pts-clear" title="Clear the selection (Esc)">&#x2715;</button>
+    </div>
     <section id="profile-panel" class="collapsed">
       <div class="pp-head">
         <button id="pp-toggle" class="icon-btn" title="Show / hide the elevation profile">&#x25B4;</button>
