@@ -105,7 +105,7 @@ body.gr-open #main { margin-right: min(46vw, 640px); }
 .list li.active { border-color: #c2185b; box-shadow: 0 0 0 1px #c2185b inset; }
 .list input[type=color] { width: 22px; height: 18px; padding: 0; border: 1px solid #bbb; border-radius: 3px; background: none; flex: none; }
 .badge { font-size: 11px; background: #c2185b; color: #fff; border-radius: 8px; padding: 0 6px; flex: none; }
-.list .stats { margin: 2px 0; }
+.list .ln-stats { margin: 2px 0; }
 .list .chk { font-size: 12px; display: inline-flex; align-items: center; gap: 2px; }
 #pp-lines { display: inline-flex; gap: 8px; font-size: 12px; overflow: hidden; }
 .pp-chip i { display: inline-block; width: 12px; height: 3px; margin-right: 3px; vertical-align: middle; }

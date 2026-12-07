@@ -1177,7 +1177,7 @@
       '<div><span>Steepest (over 100 m)</span><b>' + Math.round(steep) + '%</b></div>' +
       '<div><span>Points</span><b>' + pts.length + '</b></div>' +
       '<div style="grid-column:1/3"><span>Elevation source</span><b style="font-size:13px">' + prof.source + (prof.progress ? ' &middot; ' + prof.progress : '') + '</b></div>';
-    if (typeof renderLines === 'function' && linesLoaded) { var stEl = document.querySelector('#lines-list li.active .stats'); if (stEl) stEl.textContent = lineStatsText(activeLine()); }
+    if (typeof renderLines === 'function' && linesLoaded) { var stEl = document.querySelector('#lines-list li.active .ln-stats'); if (stEl) stEl.textContent = lineStatsText(activeLine()); }
     $('pp-title').textContent = fmtKm(s.len) + '  ↑' + Math.round(s.up) + ' m  ↓' + Math.round(s.down) + ' m' + (prof.progress ? '  · ' + prof.progress : '');
     setHint();
   }
@@ -1683,13 +1683,13 @@
       li.innerHTML =
         '<div class="li-top"><input type="color" title="Colour (when not being edited)"><input type="checkbox" class="vis" title="Show on the map">' +
         '<span class="name" title="Double-click to rename"></span>' + (isActive ? '<span class="badge">editing</span>' : '') + '</div>' +
-        '<div class="hint stats"></div>' +
+        '<div class="hint ln-stats"></div>' +
         '<div class="li-btns">' + (isActive ? '' : '<button data-a="edit" title="Edit this line (the one you are editing now is kept)">Edit</button>') +
         (isActive ? '' : '<label class="chk" title="Show its elevation on the profile chart"><input type="checkbox" class="prof"> Profile</label>') +
         '<button data-a="zoom">Zoom</button><button data-a="dup" title="Copy this line, e.g. to try a variant">Duplicate</button>' +
         '<button data-a="exp" title="Download as GPX">Export</button><button data-a="del">Delete</button></div>';
       li.querySelector('.name').textContent = l.name;
-      li.querySelector('.stats').textContent = lineStatsText(l);
+      li.querySelector('.ln-stats').textContent = lineStatsText(l);
       var col = li.querySelector('input[type=color]'); col.value = l.color;
       col.oninput = function () { l.color = col.value; showLine(l); if (isActive) applyActiveStyle(); drawChart(); scheduleLinesSave(); };
       col.onchange = flushLinesSave;
@@ -1733,7 +1733,7 @@
       };
       ul.appendChild(li);
       if (!isActive && !l.prof && l.pts.length > 1) lineProfile(l).then(function () {
-        var st = li.querySelector('.stats'); if (st) st.textContent = lineStatsText(l);
+        var st = li.querySelector('.ln-stats'); if (st) st.textContent = lineStatsText(l);
         if (l.inProfile) drawChart();
       });
     });
