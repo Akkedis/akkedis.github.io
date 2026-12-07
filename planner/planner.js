@@ -359,16 +359,17 @@
   $('pp-cmp').onchange = function () { saved.cmpMode = this.value; persist(); drawChart(); };
   // ---- time-estimate settings (wired up once the whole script has run: timeCfg is defined further down) ----
   setTimeout(function () {
-    var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', factor: 'tm-factor', rest: 'tm-rest' };
+    var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', factor: 'tm-factor', rest: 'tm-rest', up: 'tm-up', down: 'tm-down' };
     function show() {
-      Object.keys(ids).forEach(function (k) { var o = document.querySelector('output[for=' + ids[k] + ']'); if (o) o.textContent = (k === 'factor' ? '×' : '') + $(ids[k]).value; });
-      $('tm-climb-row').style.display = timeCfg.method === 'tobler' ? 'none' : '';
+      Object.keys(ids).forEach(function (k) { var o = document.querySelector('output[for=' + ids[k] + ']'); if (o) o.textContent = (k === 'factor' ? '\u00d7' : k === 'climb' ? '+' : '') + $(ids[k]).value; });
+      $('tm-climb-row').style.display = timeCfg.method === 'tobler' || timeCfg.method === 'din' ? 'none' : '';
+      $('tm-up-row').style.display = $('tm-down-row').style.display = timeCfg.method === 'din' ? '' : 'none';
       $('tm-summary').textContent = timeSummary();
     }
     Object.keys(ids).forEach(function (k) {
-      var el = $(ids[k]); el.value = timeCfg[k];
+      var el = $(ids[k]); el.value = k === 'climb' ? climbMinutes(timeCfg.climb) : timeCfg[k];
       el.addEventListener('input', function () {
-        timeCfg[k] = k === 'method' ? el.value : +el.value;
+        timeCfg[k] = k === 'method' ? el.value : k === 'climb' ? 6000 / Math.max(0.5, +el.value) : +el.value;
         saved.timeCfg = timeCfg; show();
         if (prof) { renderStats(); if (sel) showSelection(); }
         drawChart();        // walked-vs-estimate lines and the Speed vs slope model follow the new settings
@@ -1310,7 +1311,7 @@
   }
   /** Naismith's rule: 5 km/h plus 1 hour per 600 m of ascent. */
   // ---- walking-time estimate (settings: method, flat speed, climb rate, pace factor, rests) ----
-  var timeCfg = Object.assign({ method: 'naismith', flat: 5, climb: 600, factor: 1, rest: 0 }, saved.timeCfg || {});
+  var timeCfg = Object.assign({ method: 'naismith', flat: 5, climb: 600, factor: 1, rest: 0, up: 300, down: 500 }, saved.timeCfg || {});
   /** Hours to walk samples i0..i1 of the profile. */
   function walkTime(i0, i1, P, cfg) {
     P = P || prof; cfg = cfg || timeCfg;
@@ -1318,7 +1319,14 @@
     // work in ~50 m steps so gradients are not just DEM noise
     var idx = [i0];
     for (var i = i0 + 1; i <= i1; i++) if (d[i] - d[idx[idx.length - 1]] >= BIN || i === i1) idx.push(i);
-    if (timeCfgL.method === 'tobler') {
+    if (timeCfgL.method === 'din') {
+      // DIN 33466 (German/Swiss hiking time): per stretch, the larger of horizontal and vertical time plus half the smaller
+      for (var jd = 1; jd < idx.length; jd++) {
+        var ddd = d[idx[jd]] - d[idx[jd - 1]], dhd = e[idx[jd]] - e[idx[jd - 1]];
+        var th = ddd / 1000 / flat, tv = dhd > 0 ? dhd / timeCfgL.up : -dhd / timeCfgL.down;
+        h += Math.max(th, tv) + Math.min(th, tv) / 2;
+      }
+    } else if (timeCfgL.method === 'tobler') {
       // Tobler: 6 km/h * exp(-3.5 |slope + 0.05|), scaled so that flat ground matches the chosen flat speed
       var k = flat / (6 * Math.exp(-3.5 * 0.05));
       for (var j = 1; j < idx.length; j++) {
@@ -1429,29 +1437,51 @@
       '<tr><td>Estimate now</td><td><b>' + fmtTime(est) + '</b> moving (' + timeSummary().replace(/ · \+\d+ min\/h rests/, '') + ')<br>' +
       'you were <b>' + Math.round(Math.abs(ratio - 1) * 100) + '% ' + (ratio >= 1 ? 'slower' : 'faster') + '</b> than this</td></tr>';
     if (fit && !fit.plausible) fit = null;      // e.g. a sparse or odd recording: offer only the overall correction
-    var flat = fit ? round(fit.flat, 0.25) : null, climbR = fit ? round(fit.climb, 25) : null;
-    if (fit) html += '<tr><td>Your pace</td><td>flat <b>' + flat.toFixed(2) + ' km/h</b>, climbing <b>' + climbR + ' m/h</b>' +
-      (T.up < 150 ? ' <span class="hint">(little climbing in this track, so the climb rate is rough)</span>' : '') + '</td></tr>';
+    var flat = fit ? round(fit.flat, 0.25) : null, climbMin = fit ? Math.max(0.5, Math.round(6000 / fit.climb * 2) / 2) : null, climbR = fit ? 6000 / climbMin : null;
+    // how fast height was really gained on steep ground (over 15 %): what people usually mean by "climbing speed"
+    var steepV = [];
+    rs.forEach(function (r) { r.pieces.forEach(function (q) { if (q.dist > 50 && q.moving > 0 && q.up / q.dist > 0.15) steepV.push(q.up / q.moving); }); });
+    steepV.sort(function (a, b) { return a - b; });
+    var realClimb = steepV.length >= 5 ? steepV[steepV.length >> 1] : null;
+    var descV = [], flatV = [];
+    rs.forEach(function (r) { r.pieces.forEach(function (q) {
+      if (q.dist > 50 && q.moving > 0 && q.down / q.dist > 0.15) descV.push(q.down / q.moving);
+      if (q.dist > 50 && q.moving > 0 && (q.up + q.down) / q.dist < 0.04) flatV.push(q.dist / 1000 / q.moving);
+    }); });
+    descV.sort(function (a, b) { return a - b; }); flatV.sort(function (a, b) { return a - b; });
+    var realDesc = descV.length >= 5 ? descV[descV.length >> 1] : null, realFlat = flatV.length >= 5 ? flatV[flatV.length >> 1] : (fit ? fit.flat : null);
+    if (fit) html += '<tr><td>Your pace</td><td>flat <b>' + flat.toFixed(2) + ' km/h</b>; each 100 m of climb adds <b>' + climbMin + ' min</b> (Naismith: 10)' +
+      (T.up < 150 ? ' <span class="hint">(little climbing in this track, so this is rough)</span>' : '') + '</td></tr>';
+    if (realClimb || realDesc) html += '<tr><td>Vertical speed</td><td>on steep ground (over 15 %): ' +
+      (realClimb ? '<b>↑' + Math.round(realClimb / 10) * 10 + ' m/h</b> climbing' : '') + (realClimb && realDesc ? ', ' : '') +
+      (realDesc ? '<b>↓' + Math.round(realDesc / 10) * 10 + ' m/h</b> descending' : '') + (realFlat ? '; on the flat ' + realFlat.toFixed(1) + ' km/h' : '') + '</td></tr>';
     if (!fit) html += '<tr><td>Your pace</td><td class="hint">Could not separate flat speed and climbing from this recording (too few points or too little variety); the overall correction below still applies.</td></tr>';
     html += '<tr><td>Your rests</td><td>about <b>' + Math.round(restPerH) + ' min</b> per hour of walking</td></tr></table>' +
       '<div class="btns">' +
-      (fit ? '<button id="calib-fit" title="Naismith method with your own flat speed and climb rate">Use flat ' + flat.toFixed(2) + ' km/h, climb ' + climbR + ' m/h, rests ' + Math.round(restPerH) + ' min/h</button>' : '') +
+      (fit ? '<button id="calib-fit" title="Naismith method with your own flat speed and climb time">Use flat ' + flat.toFixed(2) + ' km/h, +' + climbMin + ' min per 100 m up, rests ' + Math.round(restPerH) + ' min/h</button>' : '') +
+      (realClimb && realDesc && realFlat ? '<button id="calib-din" title="DIN 33466: your flat speed and your vertical speeds up and down">Use DIN 33466 with your speeds: ' + (Math.round(realFlat * 4) / 4).toFixed(2) + ' km/h, ↑' + Math.round(realClimb / 10) * 10 + ', ↓' + Math.round(realDesc / 10) * 10 + ' m/h</button>' : '') +
       '<button id="calib-factor" title="Keep the current method and speeds; set the pace factor so it matches">Just set pace factor ×' + (timeCfg.factor * ratio).toFixed(2) + '</button></div>' +
       '<p class="hint">More recorded tracks (several hikes, ups and downs) give a better fit: use "Calibrate from all recorded tracks".</p>';
     box.innerHTML = html; box.hidden = false;
     $('calib-x').onclick = function () { box.hidden = true; };
     var apply = function (cfg) {
       Object.assign(timeCfg, cfg); saved.timeCfg = timeCfg; persist();
-      ['method', 'flat', 'climb', 'factor', 'rest'].forEach(function (k) { var el = $('tm-' + k); if (el) { el.value = timeCfg[k]; el.dispatchEvent(new Event('input')); } });
+      ['method', 'flat', 'climb', 'factor', 'rest', 'up', 'down'].forEach(function (k) { var el = $('tm-' + k); if (el) { el.value = k === 'climb' ? climbMinutes(timeCfg.climb) : timeCfg[k]; el.dispatchEvent(new Event('input')); } });
       box.hidden = true; toast('Time estimate updated: ' + timeSummary(), 5000);
     };
     if (fit) $('calib-fit').onclick = function () { apply({ method: 'naismith', flat: flat, climb: climbR, factor: 1, rest: Math.round(restPerH) }); };
+    if ($('calib-din')) $('calib-din').onclick = function () {
+      apply({ method: 'din', flat: Math.max(2, Math.min(7, Math.round(realFlat * 4) / 4)), up: Math.round(realClimb / 10) * 10, down: Math.round(realDesc / 10) * 10, factor: 1, rest: Math.round(restPerH) });
+    };
     $('calib-factor').onclick = function () { apply({ factor: Math.max(0.6, Math.min(2, round(timeCfg.factor * ratio, 0.05))), rest: Math.round(restPerH) }); };
   }
 
+  /** Naismith's climb term as minutes added per 100 m of ascent (600 m/h of 'climb time' = +10 min per 100 m). */
+  function climbMinutes(mPerH) { return Math.round(6000 / mPerH * 2) / 2; }
   function timeSummary() {
-    var m = { naismith: 'Naismith', langmuir: 'Naismith + Langmuir', tobler: 'Tobler' }[timeCfg.method];
-    return m + ' · ' + timeCfg.flat + ' km/h' + (timeCfg.method === 'tobler' ? '' : ' · ' + timeCfg.climb + ' m/h up') +
+    var m = { naismith: 'Naismith', langmuir: 'Naismith + Langmuir', tobler: 'Tobler', din: 'DIN 33466' }[timeCfg.method];
+    return m + ' · ' + timeCfg.flat + ' km/h' +
+      (timeCfg.method === 'din' ? ' · ↑' + timeCfg.up + ' ↓' + timeCfg.down + ' m/h' : timeCfg.method === 'tobler' ? '' : ' · +' + climbMinutes(timeCfg.climb) + ' min/100 m up') +
       (timeCfg.factor !== 1 ? ' · ×' + timeCfg.factor : '') + (timeCfg.rest ? ' · +' + timeCfg.rest + ' min/h rests' : '');
   }
   function sectionStats(i0, i1) {
@@ -1559,7 +1589,9 @@
     if (dot) {
       dot.setAttribute('r', 6); dot.setAttribute('stroke', '#000'); dot.setAttribute('stroke-width', 1.5); speedHLDot = dot;
       dot.parentNode.appendChild(dot);      // on top of the others
-      st.tip.textContent = sr.name + ': ' + (q.g > 0 ? '+' : '') + Math.round(q.g) + '% · ' + q.v.toFixed(1) + ' km/h · at ' + q.at.toFixed(1) + ' km' + (zoom ? '' : ' (click to zoom there)');
+      var vert = q.v * q.g * 10;      // metres of height per hour
+      st.tip.textContent = sr.name + ': ' + (q.g > 0 ? '+' : '') + Math.round(q.g) + '% · ' + q.v.toFixed(1) + ' km/h' +
+        (Math.abs(q.g) >= 5 ? ' · ' + (vert > 0 ? '↑' : '↓') + Math.round(Math.abs(vert) / 10) * 10 + ' m/h' : '') + ' · at ' + q.at.toFixed(1) + ' km' + (zoom ? '' : ' (click to zoom there)');
       st.tip.hidden = false;
       var cx = +dot.getAttribute('cx'), vb = chartEl.querySelector('svg').viewBox.baseVal, scale = chartEl.clientWidth / vb.width;
       st.tip.style.left = Math.min(chartEl.clientWidth - st.tip.offsetWidth - 4, Math.max(4, cx * scale + 10)) + 'px';
@@ -1587,7 +1619,10 @@
   /** Moving speed (km/h) the current time settings assume on a slope of g %. */
   function modelSpeed(g) {
     var c = timeCfg, hPerKm;
-    if (c.method === 'tobler') {
+    if (c.method === 'din') {
+      var th = 1 / c.flat, tv = g > 0 ? g * 10 / c.up : -g * 10 / c.down;
+      hPerKm = Math.max(th, tv) + Math.min(th, tv) / 2;
+    } else if (c.method === 'tobler') {
       var k = c.flat / (6 * Math.exp(-3.5 * 0.05));
       hPerKm = 1 / (k * 6 * Math.exp(-3.5 * Math.abs(g / 100 + 0.05)));
     } else {
@@ -1614,14 +1649,21 @@
     series.forEach(function (sr) { sr.p = speedPieces(sr.l, sr.pts); if (!sr.p) pending = true; });
     if (pending && series.every(function (sr) { return !sr.p; })) { chartEl.innerHTML = '<p class="hint" style="padding:8px">Measuring speeds…</p>'; return; }
     var m = { l: 40, r: 12, t: 8, b: 22 }, w = W - m.l - m.r, h = H - m.t - m.b;
-    var G0 = -45, G1 = 45, vMax = 6;
-    series.forEach(function (sr) { (sr.p || []).forEach(function (q) { if (q.v > vMax) vMax = q.v; }); });
-    vMax = Math.min(10, Math.ceil(vMax + 0.5));
-    var X = function (g) { return m.l + (Math.max(G0, Math.min(G1, g)) - G0) / (G1 - G0) * w; }, Y = function (v) { return m.t + h - Math.min(v, vMax) / vMax * h; };
+    var G0 = -45, G1 = 45;
+    // up the side: speed along the path (km/h), or vertical speed (metres of height per hour, negative going down)
+    var vert = saved.speedY === 'vertical';
+    var val = function (q) { return vert ? q.v * q.g * 10 : q.v; };
+    var vMin = 0, vMax = vert ? 400 : 6;
+    series.forEach(function (sr) { (sr.p || []).forEach(function (q) { var y = val(q); if (y > vMax) vMax = y; if (y < vMin) vMin = y; }); });
+    if (vert) { vMax = Math.min(2000, Math.ceil(vMax / 100) * 100); vMin = Math.max(-2500, Math.floor(vMin / 100) * 100); }
+    else vMax = Math.min(10, Math.ceil(vMax + 0.5));
+    var X = function (g) { return m.l + (Math.max(G0, Math.min(G1, g)) - G0) / (G1 - G0) * w; };
+    var Y = function (v) { v = Math.max(vMin, Math.min(vMax, v)); return m.t + h - (v - vMin) / (vMax - vMin) * h; };
     var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '">';
-    for (var v = 0; v <= vMax; v++) s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="#eee"/><text x="' + (m.l - 4) + '" y="' + (Y(v) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + v + '</text>';
+    var ystep = vert ? niceStep(vMax - vMin, Math.max(2, Math.floor(h / 30))) : 1;
+    for (var v = Math.ceil(vMin / ystep) * ystep; v <= vMax; v += ystep) s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="' + (v === 0 && vert ? '#bbb' : '#eee') + '"/><text x="' + (m.l - 4) + '" y="' + (Y(v) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + v + '</text>';
     for (var g = -40; g <= 40; g += 10) s += '<line x1="' + X(g) + '" x2="' + X(g) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="' + (g ? '#eee' : '#bbb') + '"/><text x="' + X(g) + '" y="' + (H - 6) + '" font-size="11" text-anchor="middle" fill="#666">' + (g > 0 ? '+' : '') + g + '%</text>';
-    s += '<text x="' + (m.l + 4) + '" y="' + (m.t + 11) + '" font-size="11" fill="#666">km/h</text>';
+    s += '<text x="' + (m.l + 4) + '" y="' + (m.t + 11) + '" font-size="11" fill="#666">' + (vert ? 'vertical m/h (up +, down \u2212)' : 'km/h along the path') + '</text>';
     s += '<text x="' + (m.l + w - 4) + '" y="' + (m.t + h - 4) + '" font-size="11" fill="#999" text-anchor="end">steeper up →</text><text x="' + (m.l + 4) + '" y="' + (m.t + h - 4) + '" font-size="11" fill="#999">← steeper down</text>';
     // dots, then each track's median per 5 % band, then the model
     var byPos = saved.speedColor === 'position';
@@ -1629,20 +1671,20 @@
     series.forEach(function (sr, si) {
       (sr.p || []).forEach(function (q, k) {
         var fill = byPos ? posColor(q.at / (sr.len || 1)) : sr.color;
-        s += '<circle class="spd" data-s="' + si + '" data-k="' + k + '" cx="' + X(q.g).toFixed(1) + '" cy="' + Y(q.v).toFixed(1) + '" r="3" fill="' + fill + '" fill-opacity="' + (byPos ? 0.85 : 0.45) + '" stroke="transparent" stroke-width="7"></circle>';
+        s += '<circle class="spd" data-s="' + si + '" data-k="' + k + '" cx="' + X(q.g).toFixed(1) + '" cy="' + Y(val(q)).toFixed(1) + '" r="3" fill="' + fill + '" fill-opacity="' + (byPos ? 0.85 : 0.45) + '" stroke="transparent" stroke-width="7"></circle>';
       });
     });
     series.forEach(function (sr) {
       if (!sr.p) return;
       var bins = {};
-      sr.p.forEach(function (q) { var k = Math.round(q.g / 5) * 5; (bins[k] = bins[k] || []).push(q.v); });
+      sr.p.forEach(function (q) { var k = Math.round(q.g / 5) * 5; (bins[k] = bins[k] || []).push(val(q)); });
       var ks = Object.keys(bins).map(Number).filter(function (k) { return bins[k].length >= 3 && k >= G0 && k <= G1; }).sort(function (a, b) { return a - b; });
       var path = '';
       ks.forEach(function (k, i) { var a = bins[k].sort(function (x, y) { return x - y; }); path += (i ? 'L' : 'M') + X(k).toFixed(1) + ',' + Y(a[a.length >> 1]).toFixed(1); });
       if (path) s += '<path d="' + path + '" fill="none" stroke="' + sr.color + '" stroke-width="2.5"><title>' + escapeXml(sr.name) + ': typical speed per 5 % of slope</title></path>';
     });
     var mp = '';
-    for (g = G0; g <= G1; g += 1) mp += (g === G0 ? 'M' : 'L') + X(g).toFixed(1) + ',' + Y(modelSpeed(g)).toFixed(1);
+    for (g = G0; g <= G1; g += 1) mp += (g === G0 ? 'M' : 'L') + X(g).toFixed(1) + ',' + Y(vert ? modelSpeed(g) * g * 10 : modelSpeed(g)).toFixed(1);
     s += '<path d="' + mp + '" fill="none" stroke="#1a237e" stroke-width="2" stroke-dasharray="6 4"><title>Time estimate model: ' + escapeXml(timeSummary()) + '</title></path>';
     s += '</svg>';
     chartEl.innerHTML = s;
@@ -1655,6 +1697,11 @@
     ms.innerHTML = '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>model'; lg.appendChild(ms);
     // colour choice, and the link between dots and the map
     var cs = document.createElement('label'); cs.className = 'pp-chip'; cs.title = 'Colour the dots by track, or by how far along the track they are (light: start, dark: end)';
+    var ys = document.createElement('label'); ys.className = 'pp-chip'; ys.title = 'Speed along the path, or vertical speed (height gained or lost per hour)';
+    ys.innerHTML = 'Show <select><option value="path">km/h along path</option><option value="vertical">vertical m/h</option></select>';
+    ys.querySelector('select').value = vert ? 'vertical' : 'path';
+    ys.querySelector('select').onchange = function () { saved.speedY = this.value; persist(); drawChart(); };
+    lg.appendChild(ys);
     cs.innerHTML = 'Dots <select><option value="track">by track</option><option value="position">by position</option></select>' +
       (byPos ? ' <i class="pos-bar"></i>start\u2192end' : '');
     cs.querySelector('select').value = byPos ? 'position' : 'track';

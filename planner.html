@@ -75,10 +75,13 @@
             <option value="naismith">Naismith (distance + climb)</option>
             <option value="langmuir">Naismith + Langmuir (also descents)</option>
             <option value="tobler">Tobler (speed from each gradient)</option>
+            <option value="din">DIN 33466 (vertical speeds)</option>
           </select>
         </label>
         <label class="slider-row" title="Walking speed on the flat">Flat speed <input id="tm-flat" type="range" min="2" max="7" step="0.25" value="5"><output for="tm-flat"></output> km/h</label>
-        <label class="slider-row" id="tm-climb-row" title="Metres of ascent per hour, added on top (Naismith: 600)">Climb rate <input id="tm-climb" type="range" min="200" max="1500" step="25" value="600"><output for="tm-climb"></output> m/h</label>
+        <label class="slider-row" id="tm-climb-row" title="Minutes added on top of the flat walking time for every 100 m of ascent (Naismith: 10). This is extra time, not your climbing speed: fit hikers on good paths are often around 3-6.">Climb <input id="tm-climb" type="range" min="1" max="20" step="0.5" value="10"><output for="tm-climb"></output> min/100 m</label>
+        <label class="slider-row" id="tm-up-row" title="Vertical speed going up: metres of height gained per hour (DIN standard 300)">Up <input id="tm-up" type="range" min="150" max="1000" step="10" value="300"><output for="tm-up"></output> m/h &uarr;</label>
+        <label class="slider-row" id="tm-down-row" title="Vertical speed going down: metres of height lost per hour (DIN standard 500)">Down <input id="tm-down" type="range" min="200" max="1500" step="10" value="500"><output for="tm-down"></output> m/h &darr;</label>
         <label class="slider-row" title="Multiplies the time: about 1.2-1.3 for a heavy pack or a group, 0.85 for a fast, light day">Pace factor <input id="tm-factor" type="range" min="0.6" max="2" step="0.05" value="1"><output for="tm-factor"></output></label>
         <label class="slider-row" title="Minutes of rest added per hour of walking">Rests <input id="tm-rest" type="range" min="0" max="40" step="1" value="0"><output for="tm-rest"></output> min/h</label>
         <button id="tm-calibrate" title="Compare your recorded tracks (GPX with timestamps) with the estimate and fit your own pace">&#x23F1; Calibrate from all recorded tracks</button>
