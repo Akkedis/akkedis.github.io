@@ -64,9 +64,23 @@
         <label class="btn" title="Import GPX, KML or GeoJSON files as lines (or drag them onto the map)">&#x1F4C2;<input id="import" type="file" accept=".gpx,.kml,.geojson,.json" multiple hidden></label>
         <button id="export" title="Download the line as GPX">&#x1F4BE; GPX</button>
       </div>
-      <label class="row" title="Name of the line being edited">Name <input id="plan-name" type="text" placeholder="My route"></label>
+      <input id="plan-name" type="hidden">
 
       <div id="stats" class="stats"></div>
+      <details id="time-settings" class="fold">
+        <summary>Time estimate <span id="tm-summary" class="fold-sum"></span></summary>
+        <label class="row">Method
+          <select id="tm-method">
+            <option value="naismith">Naismith (distance + climb)</option>
+            <option value="langmuir">Naismith + Langmuir (also descents)</option>
+            <option value="tobler">Tobler (speed from each gradient)</option>
+          </select>
+        </label>
+        <label class="slider-row" title="Walking speed on the flat">Flat speed <input id="tm-flat" type="range" min="2" max="7" step="0.25" value="5"><output for="tm-flat"></output> km/h</label>
+        <label class="slider-row" id="tm-climb-row" title="Metres of ascent per hour, added on top (Naismith: 600)">Climb rate <input id="tm-climb" type="range" min="200" max="900" step="25" value="600"><output for="tm-climb"></output> m/h</label>
+        <label class="slider-row" title="Multiplies the time: about 1.2-1.3 for a heavy pack or a group, 0.85 for a fast, light day">Pace factor <input id="tm-factor" type="range" min="0.6" max="2" step="0.05" value="1"><output for="tm-factor"></output></label>
+        <label class="slider-row" title="Minutes of rest added per hour of walking">Rests <input id="tm-rest" type="range" min="0" max="20" step="1" value="0"><output for="tm-rest"></output> min/h</label>
+      </details>
       <details class="fold help"><summary>How to edit</summary><p id="hint" class="hint"></p></details>
     </section>
 

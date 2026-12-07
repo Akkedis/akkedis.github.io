@@ -348,6 +348,26 @@
   });
   map.on('locationerror', function (e) { toast('Location unavailable: ' + e.message); });
 
+  // ---- time-estimate settings (wired up once the whole script has run: timeCfg is defined further down) ----
+  setTimeout(function () {
+    var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', factor: 'tm-factor', rest: 'tm-rest' };
+    function show() {
+      Object.keys(ids).forEach(function (k) { var o = document.querySelector('output[for=' + ids[k] + ']'); if (o) o.textContent = (k === 'factor' ? '×' : '') + $(ids[k]).value; });
+      $('tm-climb-row').style.display = timeCfg.method === 'tobler' ? 'none' : '';
+      $('tm-summary').textContent = timeSummary();
+    }
+    Object.keys(ids).forEach(function (k) {
+      var el = $(ids[k]); el.value = timeCfg[k];
+      el.addEventListener('input', function () {
+        timeCfg[k] = k === 'method' ? el.value : +el.value;
+        saved.timeCfg = timeCfg; show();
+        if (prof) { renderStats(); if (sel) showSelection(); }
+      });
+      el.addEventListener('change', persist);
+    });
+    show();
+  }, 0);
+
   // ---- foldable sidebar sections (remembered) ----
   (function () {
     var KEY = 'planner.folded', folded = [];
@@ -1264,12 +1284,48 @@
     return { up: up, down: down };
   }
   /** Naismith's rule: 5 km/h plus 1 hour per 600 m of ascent. */
-  function naismith(m, up) { return m / 5000 + up / 600; }
+  // ---- walking-time estimate (settings: method, flat speed, climb rate, pace factor, rests) ----
+  var timeCfg = Object.assign({ method: 'naismith', flat: 5, climb: 600, factor: 1, rest: 0 }, saved.timeCfg || {});
+  /** Hours to walk samples i0..i1 of the profile. */
+  function walkTime(i0, i1) {
+    var d = prof.d, e = prof.e, flat = timeCfg.flat, h = 0, up = 0, BIN = 50;
+    // work in ~50 m steps so gradients are not just DEM noise
+    var idx = [i0];
+    for (var i = i0 + 1; i <= i1; i++) if (d[i] - d[idx[idx.length - 1]] >= BIN || i === i1) idx.push(i);
+    if (timeCfg.method === 'tobler') {
+      // Tobler: 6 km/h * exp(-3.5 |slope + 0.05|), scaled so that flat ground matches the chosen flat speed
+      var k = flat / (6 * Math.exp(-3.5 * 0.05));
+      for (var j = 1; j < idx.length; j++) {
+        var dd = d[idx[j]] - d[idx[j - 1]], dh = e[idx[j]] - e[idx[j - 1]], sl = dd ? dh / dd : 0;
+        h += dd / 1000 / (k * 6 * Math.exp(-3.5 * Math.abs(sl + 0.05)));
+      }
+    } else {
+      up = climb(e, i0, i1).up;
+      h = (d[i1] - d[i0]) / 1000 / flat + up / timeCfg.climb;
+      if (timeCfg.method === 'langmuir') {
+        // Langmuir: descents of 5-12 degrees save 10 min per 300 m, steeper than 12 degrees cost 10 min per 300 m
+        for (var q = 1; q < idx.length; q++) {
+          var ddq = d[idx[q]] - d[idx[q - 1]], dhq = e[idx[q]] - e[idx[q - 1]];
+          if (dhq >= 0 || !ddq) continue;
+          var deg = Math.atan(-dhq / ddq) * 180 / Math.PI;
+          if (deg >= 5 && deg <= 12) h -= (-dhq) / 300 * (10 / 60);
+          else if (deg > 12) h += (-dhq) / 300 * (10 / 60);
+        }
+      }
+    }
+    h *= timeCfg.factor;
+    return h * (1 + timeCfg.rest / 60);          // rests: minutes added per hour of walking
+  }
+  function timeSummary() {
+    var m = { naismith: 'Naismith', langmuir: 'Naismith + Langmuir', tobler: 'Tobler' }[timeCfg.method];
+    return m + ' · ' + timeCfg.flat + ' km/h' + (timeCfg.method === 'tobler' ? '' : ' · ' + timeCfg.climb + ' m/h up') +
+      (timeCfg.factor !== 1 ? ' · ×' + timeCfg.factor : '') + (timeCfg.rest ? ' · +' + timeCfg.rest + ' min/h rests' : '');
+  }
   function sectionStats(i0, i1) {
     var e = prof.e, min = Infinity, max = -Infinity;
     for (var i = i0; i <= i1; i++) { if (e[i] < min) min = e[i]; if (e[i] > max) max = e[i]; }
     var c = climb(e, i0, i1), len = prof.d[i1] - prof.d[i0];
-    return { len: len, up: c.up, down: c.down, min: min, max: max, avg: len ? (e[i1] - e[i0]) / len * 100 : 0, time: naismith(len, c.up) };
+    return { len: len, up: c.up, down: c.down, min: min, max: max, avg: len ? (e[i1] - e[i0]) / len * 100 : 0, time: walkTime(i0, i1) };
   }
   function renderStats() {
     var el = $('stats');
@@ -1279,15 +1335,15 @@
     var steep = 0, W = 100 / STEP;
     for (var i = W; i < prof.e.length; i++) { var g = Math.abs(prof.e[i] - prof.e[i - W]) / (prof.d[i] - prof.d[i - W] || 1) * 100; if (g > steep) steep = g; }
     el.innerHTML =
-      '<div><span>Distance</span><b>' + fmtKm(s.len) + '</b></div>' +
-      '<div><span>Est. time (Naismith)</span><b>' + fmtTime(s.time) + '</b></div>' +
-      '<div><span>Total ascent</span><b>&uarr; ' + Math.round(s.up) + ' m</b></div>' +
-      '<div><span>Total descent</span><b>&darr; ' + Math.round(s.down) + ' m</b></div>' +
-      '<div><span>Highest</span><b>' + Math.round(s.max) + ' m</b></div>' +
-      '<div><span>Lowest</span><b>' + Math.round(s.min) + ' m</b></div>' +
-      '<div><span>Steepest (over 100 m)</span><b>' + Math.round(steep) + '%</b></div>' +
-      '<div><span>Points</span><b>' + pts.length + '</b></div>' +
-      '<div style="grid-column:1/3"><span>Elevation source</span><b style="font-size:13px">' + prof.source + (prof.progress ? ' &middot; ' + prof.progress : '') + '</b></div>';
+      '<div title="Distance"><span>Dist.</span><b>' + fmtKm(s.len) + '</b></div>' +
+      '<div title="Estimated walking time: ' + timeSummary() + ' (change under Time estimate)"><span>Time</span><b>' + fmtTime(s.time) + '</b></div>' +
+      '<div title="Total ascent"><span>Ascent</span><b>&uarr;' + Math.round(s.up) + '</b></div>' +
+      '<div title="Total descent"><span>Descent</span><b>&darr;' + Math.round(s.down) + '</b></div>' +
+      '<div title="Highest point (m)"><span>High</span><b>' + Math.round(s.max) + '</b></div>' +
+      '<div title="Lowest point (m)"><span>Low</span><b>' + Math.round(s.min) + '</b></div>' +
+      '<div title="Steepest gradient sustained over 100 m"><span>Steep</span><b>' + Math.round(steep) + '%</b></div>' +
+      '<div title="Number of points in the line"><span>Points</span><b>' + pts.length + '</b></div>' +
+      '<p class="stats-src">Heights: ' + prof.source + (prof.progress ? ' &middot; ' + prof.progress : '') + ' &middot; metres</p>';
     if (typeof renderLines === 'function' && linesLoaded) { var stEl = document.querySelector('#lines-list li.active .ln-stats'); if (stEl) stEl.textContent = lineStatsText(activeLine()); }
     $('pp-title').textContent = fmtKm(s.len) + '  ↑' + Math.round(s.up) + ' m  ↓' + Math.round(s.down) + ' m' + (prof.progress ? '  · ' + prof.progress : '');
     setHint();
@@ -1675,7 +1731,8 @@
   function scheduleLinesSave(delay) {
     if (!linesLoaded) return;
     clearTimeout(linesSaveTimer);
-    linesSaveTimer = setTimeout(function () {
+    // delay 0 (renames, show/hide, leaving the page): start the save straight away
+    var run = function () {
       linesSaveTimer = null;
       linesDb.then(function (db) {
         var t = db.transaction('lines', 'readwrite'), st = t.objectStore('lines');
@@ -1685,7 +1742,8 @@
                    visible: l.visible, inProfile: l.inProfile, order: i });
         });
       }).catch(function () { /* private mode: lines live for this visit only */ });
-    }, delay === undefined ? 400 : delay);
+    };
+    if (delay === 0) run(); else linesSaveTimer = setTimeout(run, delay === undefined ? 400 : delay);
   }
 
   // ---- map display of the lines that are not being edited ----
@@ -1790,15 +1848,17 @@
     ul.innerHTML = '';
     lines.forEach(function (l) {
       var isActive = l.id === activeId, li = document.createElement('li');
-      if (isActive) li.className = 'active';
+      li.className = 'ln' + (isActive ? ' active' : '');
       li.innerHTML =
-        '<div class="li-top"><input type="color" title="Colour (when not being edited)"><input type="checkbox" class="vis" title="Show on the map">' +
-        '<span class="name" title="Double-click to rename"></span>' + (isActive ? '<span class="badge">editing</span>' : '') + '</div>' +
-        '<div class="hint ln-stats"></div>' +
-        '<div class="li-btns">' + (isActive ? '' : '<button data-a="edit" title="Edit this line (the one you are editing now is kept)">Edit</button>') +
-        (isActive ? '' : '<label class="chk" title="Show its elevation on the profile chart"><input type="checkbox" class="prof"> Profile</label>') +
-        '<button data-a="zoom">Zoom</button><button data-a="dup" title="Copy this line, e.g. to try a variant">Duplicate</button>' +
-        '<button data-a="exp" title="Download as GPX">Export</button><button data-a="del">Delete</button></div>';
+        '<div class="li-top"><input type="color" title="Colour"><input type="checkbox" class="vis" title="Show on the map">' +
+        '<span class="name" title="Double-click to rename"></span>' +
+        (isActive ? '<span class="badge" title="This is the line you are editing">editing</span>' : '<button data-a="edit" class="ln-edit" title="Edit this line (the one you are editing now is kept)">Edit</button>') + '</div>' +
+        '<div class="ln-bottom"><span class="hint ln-stats"></span><span class="ln-icons">' +
+        (isActive ? '' : '<label class="ln-ic" title="Show its elevation on the profile chart"><input type="checkbox" class="prof">&#x1F4C8;</label>') +
+        '<button data-a="zoom" class="ln-ic" title="Zoom to this line">&#x2316;</button>' +
+        '<button data-a="dup" class="ln-ic" title="Duplicate (e.g. to try a variant)">&#x29C9;</button>' +
+        '<button data-a="exp" class="ln-ic" title="Download as GPX">&#x1F4BE;</button>' +
+        '<button data-a="del" class="ln-ic" title="Delete this line">&#x2715;</button></span></div>';
       li.querySelector('.name').textContent = l.name;
       li.querySelector('.ln-stats').textContent = lineStatsText(l);
       var col = li.querySelector('input[type=color]'); col.value = l.color;
@@ -1818,11 +1878,27 @@
           } else drawChart();
         };
       }
-      li.querySelector('.name').ondblclick = function () {
-        var nn = prompt('Name', l.name); if (!nn) return;
-        l.name = nn; if (isActive) $('plan-name').value = nn;
-        showLine(l); renderLines(); scheduleLinesSave(); persist();
+      // rename in place: click the name of the line being edited, or double-click any name
+      var nameEl = li.querySelector('.name');
+      nameEl.title = isActive ? 'Click to rename' : 'Double-click to rename';
+      var startRename = function () {
+        var inp = document.createElement('input');
+        inp.type = 'text'; inp.className = 'name-edit'; inp.value = l.name;
+        nameEl.replaceWith(inp); inp.focus(); inp.select();
+        var done = false, finish = function (keep) {
+          if (done) return; done = true;
+          var nn = inp.value.trim();
+          if (keep && nn && nn !== l.name) {
+            l.name = nn; if (isActive) $('plan-name').value = nn;
+            showLine(l); persist(); flushLinesSave();
+          }
+          renderLines();
+        };
+        inp.onkeydown = function (e) { if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); e.stopPropagation(); };
+        inp.onblur = function () { finish(true); };
       };
+      nameEl.ondblclick = startRename;
+      if (isActive) nameEl.onclick = startRename;
       if (!isActive) li.querySelector('[data-a=edit]').onclick = function () { activate(l.id); };
       li.querySelector('[data-a=zoom]').onclick = function () { fitTo(isActive ? pts : l.pts); };
       li.querySelector('[data-a=dup]').onclick = function () {

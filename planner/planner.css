@@ -170,3 +170,27 @@ details.help p { margin-top: 2px; }
 .slider-row input[type=range] { width: 100%; }
 .slider-row output { text-align: right; font-variant-numeric: tabular-nums; }
 .climb-box { margin: 4px 0; }
+
+/* compact stats of the line being edited */
+#stats.stats { grid-template-columns: repeat(4, 1fr); gap: 3px; margin-top: 6px; }
+#stats.stats div { padding: 2px 4px; }
+#stats.stats b { font-size: 14px; white-space: nowrap; }
+#stats.stats span { font-size: 10px; }
+#stats .stats-src { grid-column: 1 / -1; margin: 1px 0 0; font-size: 11px; color: #777; }
+/* compact lines list */
+.list li.ln { padding: 3px 6px; margin-bottom: 3px; }
+.ln .li-top { gap: 5px; }
+.ln .li-top input[type=color] { width: 18px; height: 16px; }
+.ln .name { font-size: 13px; }
+.ln-edit { padding: 0 8px; font-size: 12px; flex: none; }
+.ln-bottom { display: flex; align-items: center; gap: 4px; margin-top: 1px; }
+.ln-bottom .ln-stats { flex: 1; margin: 0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ln-icons { display: flex; gap: 2px; flex: none; }
+.ln-ic { border: 1px solid transparent; background: none; padding: 0 3px; font-size: 13px; line-height: 18px; border-radius: 3px; cursor: pointer; color: #444; display: inline-flex; align-items: center; }
+.ln-ic:hover { border-color: #bbb; background: #f4f4f4; }
+.ln-ic input { margin: 0 2px 0 0; width: 12px; height: 12px; }
+
+#time-settings .slider-row { margin-left: 0; grid-template-columns: 80px 1fr 34px 34px; }
+
+.ln .name-edit { flex: 1; min-width: 0; font-size: 13px; padding: 0 3px; }
+.ln.active .name { cursor: text; }
