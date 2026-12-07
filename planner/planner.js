@@ -1480,7 +1480,14 @@
       if (W && H) chartEl.innerHTML = '<p class="hint" style="padding:8px">Draw or route a line to see its elevation profile.</p>';
       return;
     }
-    var m = { l: 44, r: 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
+    var tm = prof && prof.d.length ? walkedTimes() : null;     // the line being edited is a recording: walked vs estimated time
+    var m = { l: 44, r: tm ? 44 : 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
+    if (tm) {
+      var lg = $('pp-lines'), sp = document.createElement('span');
+      sp.className = 'pp-chip'; sp.title = 'Right-hand axis: hours since the start';
+      sp.innerHTML = '<i style="background:#1a237e"></i>walked time <i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>estimate';
+      lg.appendChild(sp);
+    }
     var d = prof ? prof.d : [], e = prof ? prof.e : [], n = d.length, total = n ? d[n - 1] : 0;
     var lo = Infinity, hi = -Infinity;
     for (var i = 0; i < n; i++) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
@@ -1516,13 +1523,28 @@
       for (var q = 0; q < o.d.length; q += stepI) op += (q ? 'L' : 'M') + X(o.d[q]).toFixed(1) + ',' + Y(o.e[q]).toFixed(1);
       s += '<path d="' + op + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-opacity="0.9"/>';
     });
+    if (tm) {
+      // time axis on the right (hours), walked time (solid), estimate (dashed), stops (shaded)
+      var tMax = Math.max(tm.walked[n - 1], tm.est[n - 1]) * 1.04 || 1, TY = function (v) { return m.t + h - v / tMax * h; };
+      var ts = niceStep(tMax, Math.max(2, Math.floor(h / 35)));
+      for (var tv = 0; tv <= tMax; tv += ts)
+        s += '<text x="' + (m.l + w + 4) + '" y="' + (TY(tv) + 4) + '" font-size="11" fill="#1a237e">' + fmtTime(tv) + '</text>';
+      tm.stops.forEach(function (st) {
+        var x0 = X(d[st.i0]), x1 = Math.max(X(d[st.i1]), x0 + 2);
+        s += '<rect x="' + x0.toFixed(1) + '" y="' + m.t + '" width="' + (x1 - x0).toFixed(1) + '" height="' + h + '" fill="#1a237e" fill-opacity="0.13"><title>Stopped ' + Math.round(st.min) + ' min</title></rect>';
+      });
+      var pw = '', pe = '';
+      for (var q = 0; q < n; q++) { pw += (q ? 'L' : 'M') + X(d[q]).toFixed(1) + ',' + TY(tm.walked[q]).toFixed(1); pe += (q ? 'L' : 'M') + X(d[q]).toFixed(1) + ',' + TY(tm.est[q]).toFixed(1); }
+      s += '<path d="' + pe + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time (' + escapeXml(timeSummary()) + ')</title></path>';
+      s += '<path d="' + pw + '" fill="none" stroke="#1a237e" stroke-width="2"><title>Walked time (recorded)</title></path>';
+    }
     s += '<rect id="ch-sel" y="' + m.t + '" height="' + h + '" fill="#1565c0" fill-opacity="0.15" width="0"/>';
     s += '<line id="ch-x" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#1565c0" visibility="hidden"/>';
     s += '<circle id="ch-dot" r="4" fill="#1565c0" stroke="#fff" visibility="hidden"/>';
     s += '<rect id="ch-hit" x="' + m.l + '" y="' + m.t + '" width="' + w + '" height="' + h + '" fill="transparent"/>';
     s += '</svg><div class="tip" hidden></div>';
     chartEl.innerHTML = s;
-    cg = { X: X, Y: Y, m: m, w: w, total: total };
+    cg = { X: X, Y: Y, m: m, w: w, total: total, tm: tm };
     if (!n) return;                       // only other lines shown: no cursor or selection
     if (sel) showSelection();
     var hit = chartEl.querySelector('#ch-hit'), dragFrom = null;
@@ -1553,6 +1575,46 @@
     hit.addEventListener('touchmove', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); evt.preventDefault(); }, { passive: false });
     hit.addEventListener('touchstart', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); }, { passive: true });
   }
+  /** For a recorded line being edited: hours since the start at each profile sample (walked, from the timestamps)
+      and the estimate for the same distance; plus the stops. Null if the line has no matching timestamps. */
+  function walkedTimes() {
+    var al = typeof activeLine === 'function' ? activeLine() : null;
+    if (!al || !al.times || al.times.length !== pts.length || !prof || pts.length < 2) return null;
+    var key = pts.length + ':' + pts[0] + ':' + pts[pts.length - 1] + ':' + prof.d.length + ':' + JSON.stringify(timeCfg);
+    if (walkedTimes.cache && walkedTimes.cache.key === key) return walkedTimes.cache.v;
+    var t = al.times.map(function (x) { return new Date(x).getTime(); });
+    if (t.some(isNaN)) return null;
+    var cd = [0];
+    for (var i = 1; i < pts.length; i++) cd.push(cd[i - 1] + dist(pts[i - 1], pts[i]));
+    var n = prof.d.length, walked = new Array(n), est = new Array(n);
+    for (i = 0; i < n; i++) {
+      var v = Math.min(prof.vi[i], pts.length - 2), seg = cd[v + 1] - cd[v], f = seg ? Math.max(0, Math.min(1, (prof.d[i] - cd[v]) / seg)) : 0;
+      walked[i] = (t[v] + (t[v + 1] - t[v]) * f - t[0]) / 3600000;
+    }
+    // estimate: cumulative walking time, evaluated every ~100 m and interpolated in between
+    var stepI = Math.max(1, Math.round(100 / STEP)), prevI = 0, prevT = 0;
+    est[0] = 0;
+    for (i = stepI; i < n + stepI; i += stepI) {
+      var j = Math.min(i, n - 1), tj = walkTime(0, j);
+      for (var k = prevI + 1; k <= j; k++) est[k] = prevT + (tj - prevT) * (k - prevI) / (j - prevI);
+      prevI = j; prevT = tj;
+      if (j === n - 1) break;
+    }
+    // stops: staying within ~25 m of one spot for 2 minutes or more (same rule as the calibration)
+    var merged = [];
+    for (var a = 0; a < pts.length - 1; ) {
+      var b = a;
+      while (b + 1 < pts.length && dist(pts[a], pts[b + 1]) <= 25) b++;
+      if (b > a && (t[b] - t[a]) / 60000 >= 2) {
+        var i0 = lowerBound(prof.d, cd[a]), i1 = lowerBound(prof.d, cd[b]);
+        merged.push({ i0: i0, i1: Math.max(i0, i1), min: (t[b] - t[a]) / 60000 });
+        a = b;
+      } else a++;
+    }
+    var v2 = { walked: walked, est: est, stops: merged, t0: t[0] };
+    walkedTimes.cache = { key: key, v: v2 };
+    return v2;
+  }
   function lowerBound(arr, v) { var lo = 0, hi = arr.length - 1; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
 
   function hover(i) {
@@ -1567,7 +1629,8 @@
     dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.setAttribute('visibility', 'visible');
     var j0 = Math.max(0, i - 3), j1 = Math.min(prof.d.length - 1, i + 2);
     var g = (prof.e[j1] - prof.e[j0]) / ((prof.d[j1] - prof.d[j0]) || 1) * 100;
-    tip.textContent = fmtKm(prof.d[i]) + ' · ' + Math.round(prof.e[i]) + ' m · ' + (g >= 0 ? '+' : '') + Math.round(g) + '%';
+    tip.textContent = fmtKm(prof.d[i]) + ' · ' + Math.round(prof.e[i]) + ' m · ' + (g >= 0 ? '+' : '') + Math.round(g) + '%' +
+      (cg.tm ? ' · walked ' + fmtTime(cg.tm.walked[i]) + ' (' + new Date(cg.tm.t0 + cg.tm.walked[i] * 3600000).toTimeString().slice(0, 5) + ') · est. ' + fmtTime(cg.tm.est[i]) : '');
     tip.hidden = false;
     var tw = tip.offsetWidth; tip.style.left = Math.min(chartEl.clientWidth - tw - 4, Math.max(4, x + 8)) + 'px';
     if (!hoverMarker) hoverMarker = L.marker(prof.p[i], { icon: icon('hover-dot', 14), interactive: false, keyboard: false }).addTo(map);
