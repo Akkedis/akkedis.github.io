@@ -194,3 +194,11 @@ details.help p { margin-top: 2px; }
 
 .ln .name-edit { flex: 1; min-width: 0; font-size: 13px; padding: 0 3px; }
 .ln.active .name { cursor: text; }
+
+/* time calibration */
+.calib { border: 1px solid #1565c0; border-radius: 4px; background: #f3f8fe; padding: 6px 8px; margin: 6px 0; font-size: 12px; }
+.calib-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.calib table { border-collapse: collapse; width: 100%; }
+.calib td { padding: 2px 4px; vertical-align: top; border-bottom: 1px solid #e3ecf7; }
+.calib td:first-child { color: #555; white-space: nowrap; }
+.calib .btns button { font-size: 12px; text-align: left; }

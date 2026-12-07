@@ -348,6 +348,7 @@
   });
   map.on('locationerror', function (e) { toast('Location unavailable: ' + e.message); });
 
+  $('tm-calibrate').onclick = function () { calibrate(lines); };
   // ---- time-estimate settings (wired up once the whole script has run: timeCfg is defined further down) ----
   setTimeout(function () {
     var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', factor: 'tm-factor', rest: 'tm-rest' };
@@ -1287,12 +1288,13 @@
   // ---- walking-time estimate (settings: method, flat speed, climb rate, pace factor, rests) ----
   var timeCfg = Object.assign({ method: 'naismith', flat: 5, climb: 600, factor: 1, rest: 0 }, saved.timeCfg || {});
   /** Hours to walk samples i0..i1 of the profile. */
-  function walkTime(i0, i1) {
-    var d = prof.d, e = prof.e, flat = timeCfg.flat, h = 0, up = 0, BIN = 50;
+  function walkTime(i0, i1, P, cfg) {
+    P = P || prof; cfg = cfg || timeCfg;
+    var d = P.d, e = P.e, flat = cfg.flat, h = 0, up = 0, BIN = 50, timeCfgL = cfg;
     // work in ~50 m steps so gradients are not just DEM noise
     var idx = [i0];
     for (var i = i0 + 1; i <= i1; i++) if (d[i] - d[idx[idx.length - 1]] >= BIN || i === i1) idx.push(i);
-    if (timeCfg.method === 'tobler') {
+    if (timeCfgL.method === 'tobler') {
       // Tobler: 6 km/h * exp(-3.5 |slope + 0.05|), scaled so that flat ground matches the chosen flat speed
       var k = flat / (6 * Math.exp(-3.5 * 0.05));
       for (var j = 1; j < idx.length; j++) {
@@ -1301,8 +1303,8 @@
       }
     } else {
       up = climb(e, i0, i1).up;
-      h = (d[i1] - d[i0]) / 1000 / flat + up / timeCfg.climb;
-      if (timeCfg.method === 'langmuir') {
+      h = (d[i1] - d[i0]) / 1000 / flat + up / timeCfgL.climb;
+      if (timeCfgL.method === 'langmuir') {
         // Langmuir: descents of 5-12 degrees save 10 min per 300 m, steeper than 12 degrees cost 10 min per 300 m
         for (var q = 1; q < idx.length; q++) {
           var ddq = d[idx[q]] - d[idx[q - 1]], dhq = e[idx[q]] - e[idx[q - 1]];
@@ -1313,9 +1315,116 @@
         }
       }
     }
-    h *= timeCfg.factor;
-    return h * (1 + timeCfg.rest / 60);          // rests: minutes added per hour of walking
+    h *= timeCfgL.factor;
+    return h * (1 + timeCfgL.rest / 60);          // rests: minutes added per hour of walking
   }
+  // ---- calibration from recorded tracks (GPX with timestamps) ----
+  /** Split a recorded line into ~200 m pieces with distance, climb (DEM), moving time and stopped time. */
+  function recordedPieces(l) {
+    var t = l.times.map(function (x) { return new Date(x).getTime(); }), P = l.pts, n = P.length;
+    return loadDem(P).then(function () {
+      var e = P.map(function (q) { return elevSync(q[0], q[1]); });
+      for (var i = 0; i < n; i++) if (isNaN(e[i])) e[i] = i ? e[i - 1] : 0;
+      // light smoothing: GPS points can be a few metres apart, the DEM is ~30 m
+      var es = e.map(function (_, i) { var a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2), s2 = 0; for (var k = a; k <= b; k++) s2 += e[k]; return s2 / (b - a + 1); });
+      // stops: stretches where you stay within ~25 m of one spot, at the same height, for at least 2 minutes
+      // (slow climbing or scrambling is not a stop)
+      var stopAt = new Uint8Array(n);       // interval i-1 -> i lies inside a stop
+      for (var a = 0; a < n - 1; ) {
+        var b = a;
+        while (b + 1 < n && dist(P[a], P[b + 1]) <= 25 && Math.abs(es[b + 1] - es[a]) <= 8) b++;    // same spot and same height
+        if (b > a && (t[b] - t[a]) / 1000 >= 120) { for (var q = a + 1; q <= b; q++) stopAt[q] = 1; a = b; } else a++;
+      }
+      var pieces = [], cur = null, total = { dist: 0, up: 0, moving: 0, stopped: 0, span: (t[n - 1] - t[0]) / 3600000 };
+      for (i = 1; i < n; i++) {
+        var dd = dist(P[i - 1], P[i]), dt = (t[i] - t[i - 1]) / 1000;
+        if (!(dt >= 0) || !isFinite(dt)) continue;
+        var stopped = stopAt[i] === 1;
+        if (!cur) cur = { dist: 0, moving: 0, i0: i - 1 };
+        cur.dist += dd;
+        if (stopped) total.stopped += dt / 3600; else cur.moving += dt / 3600;
+        if (cur.dist >= 200 || i === n - 1) {
+          cur.up = climb(es, cur.i0, i).up;
+          cur.down = climb(es, cur.i0, i).down;
+          pieces.push(cur);
+          total.dist += cur.dist; total.up += cur.up; total.moving += cur.moving;
+          cur = null;
+        }
+      }
+      return { pieces: pieces, total: total };
+    });
+  }
+  /** Fit moving time = dist / flat + up / climbRate over the pieces (least squares, robust). */
+  function fitPace(pieces) {
+    var keep = pieces.filter(function (p) { return p.moving > 0 && p.dist > 50; });
+    var res = null;
+    for (var pass = 0; pass < 3; pass++) {
+      var sdd = 0, sdu = 0, suu = 0, sdt = 0, sut = 0;
+      keep.forEach(function (p) { var D = p.dist / 1000; sdd += D * D; sdu += D * p.up; suu += p.up * p.up; sdt += D * p.moving; sut += p.up * p.moving; });
+      var det = sdd * suu - sdu * sdu;
+      if (!det) return null;
+      var a = (sdt * suu - sut * sdu) / det, b = (sut * sdd - sdt * sdu) / det;   // hours per km, hours per metre of climb
+      if (a <= 0) return null;
+      if (b <= 0) b = 1 / 2000;    // hardly any climbing in the data
+      res = { flat: 1 / a, climb: 1 / b, plausible: 1 / a > 1.5 && 1 / a < 8 && 1 / b > 150 && 1 / b < 1500 };
+      // drop pieces that are far off (GPS glitches, scrambles, photo stops that were not caught)
+      var errs = keep.map(function (p) { return Math.abs(p.moving - (p.dist / 1000 * a + p.up * b)); });
+      var med = errs.slice().sort(function (x, y) { return x - y; })[errs.length >> 1] || 0;
+      keep = keep.filter(function (_, i) { return errs[i] <= Math.max(4 * med, 1 / 60); });
+    }
+    return res;
+  }
+  function round(v, step) { return Math.round(v / step) * step; }
+  function calibrate(list) {
+    var recs = list.filter(function (l) { var cur = l.id === activeId ? pts : l.pts; return l.times && l.times.length === cur.length && cur.length > 10; });
+    if (!recs.length) { toast('No recorded track with timestamps (import a GPX recorded on a GPS or phone).', 6000); return; }
+    toast('Comparing ' + recs.length + ' recorded track' + (recs.length > 1 ? 's' : '') + '…', 3000);
+    Promise.all(recs.map(function (l) {
+      return recordedPieces({ pts: l.id === activeId ? pts : l.pts, times: l.times }).then(function (r) { r.line = l; return r; });
+    })).then(function (rs) {
+      var pieces = [].concat.apply([], rs.map(function (r) { return r.pieces; }));
+      var T = { dist: 0, up: 0, moving: 0, stopped: 0, span: 0 };
+      rs.forEach(function (r) { Object.keys(T).forEach(function (k) { T[k] += r.total[k]; }); });
+      // the current settings' estimate (without rests) for the same tracks
+      var est = 0, noRest = Object.assign({}, timeCfg, { rest: 0 });
+      rs.forEach(function (r) {
+        var pr = resample(r.line.id === activeId ? pts : r.line.pts);
+        pr.e = pr.p.map(function (q) { var v = elevSync(q[0], q[1]); return isNaN(v) ? 0 : v; });
+        est += walkTime(0, pr.d.length - 1, pr, noRest);
+      });
+      var fit = fitPace(pieces);
+      showCalibration(rs, T, est, fit);
+    });
+  }
+  function showCalibration(rs, T, est, fit) {
+    var box = $('calib'), name = rs.length === 1 ? '“' + rs[0].line.name + '”' : rs.length + ' recorded tracks';
+    var restPerH = T.moving ? Math.min(30, T.stopped / T.moving * 60) : 0, ratio = T.moving / est;
+    var html = '<div class="calib-head"><b>Calibration from ' + escapeXml(name) + '</b><button class="icon-btn" id="calib-x">&#x2715;</button></div>' +
+      '<table><tr><td>Recorded</td><td><b>' + fmtTime(T.span) + '</b> total: ' + fmtTime(T.moving) + ' moving, ' + fmtTime(T.stopped) + ' stopped</td></tr>' +
+      '<tr><td>Track</td><td>' + fmtKm(T.dist) + ' &middot; &uarr;' + Math.round(T.up) + ' m (same heights as the planner)</td></tr>' +
+      '<tr><td>Estimate now</td><td><b>' + fmtTime(est) + '</b> moving (' + timeSummary().replace(/ · \+\d+ min\/h rests/, '') + ')<br>' +
+      'you were <b>' + Math.round(Math.abs(ratio - 1) * 100) + '% ' + (ratio >= 1 ? 'slower' : 'faster') + '</b> than this</td></tr>';
+    if (fit && !fit.plausible) fit = null;      // e.g. a sparse or odd recording: offer only the overall correction
+    var flat = fit ? round(fit.flat, 0.25) : null, climbR = fit ? round(fit.climb, 25) : null;
+    if (fit) html += '<tr><td>Your pace</td><td>flat <b>' + flat.toFixed(2) + ' km/h</b>, climbing <b>' + climbR + ' m/h</b>' +
+      (T.up < 150 ? ' <span class="hint">(little climbing in this track, so the climb rate is rough)</span>' : '') + '</td></tr>';
+    if (!fit) html += '<tr><td>Your pace</td><td class="hint">Could not separate flat speed and climbing from this recording (too few points or too little variety); the overall correction below still applies.</td></tr>';
+    html += '<tr><td>Your rests</td><td>about <b>' + Math.round(restPerH) + ' min</b> per hour of walking</td></tr></table>' +
+      '<div class="btns">' +
+      (fit ? '<button id="calib-fit" title="Naismith method with your own flat speed and climb rate">Use flat ' + flat.toFixed(2) + ' km/h, climb ' + climbR + ' m/h, rests ' + Math.round(restPerH) + ' min/h</button>' : '') +
+      '<button id="calib-factor" title="Keep the current method and speeds; set the pace factor so it matches">Just set pace factor ×' + (timeCfg.factor * ratio).toFixed(2) + '</button></div>' +
+      '<p class="hint">More recorded tracks (several hikes, ups and downs) give a better fit: use "Calibrate from all recorded tracks".</p>';
+    box.innerHTML = html; box.hidden = false;
+    $('calib-x').onclick = function () { box.hidden = true; };
+    var apply = function (cfg) {
+      Object.assign(timeCfg, cfg); saved.timeCfg = timeCfg; persist();
+      ['method', 'flat', 'climb', 'factor', 'rest'].forEach(function (k) { var el = $('tm-' + k); if (el) { el.value = timeCfg[k]; el.dispatchEvent(new Event('input')); } });
+      box.hidden = true; toast('Time estimate updated: ' + timeSummary(), 5000);
+    };
+    if (fit) $('calib-fit').onclick = function () { apply({ method: 'naismith', flat: flat, climb: climbR, factor: 1, rest: Math.round(restPerH) }); };
+    $('calib-factor').onclick = function () { apply({ factor: Math.max(0.6, Math.min(2, round(timeCfg.factor * ratio, 0.05))), rest: Math.round(restPerH) }); };
+  }
+
   function timeSummary() {
     var m = { naismith: 'Naismith', langmuir: 'Naismith + Langmuir', tobler: 'Tobler' }[timeCfg.method];
     return m + ' · ' + timeCfg.flat + ' km/h' + (timeCfg.method === 'tobler' ? '' : ' · ' + timeCfg.climb + ' m/h up') +
@@ -1855,6 +1964,7 @@
         (isActive ? '<span class="badge" title="This is the line you are editing">editing</span>' : '<button data-a="edit" class="ln-edit" title="Edit this line (the one you are editing now is kept)">Edit</button>') + '</div>' +
         '<div class="ln-bottom"><span class="hint ln-stats"></span><span class="ln-icons">' +
         (isActive ? '' : '<label class="ln-ic" title="Show its elevation on the profile chart"><input type="checkbox" class="prof">&#x1F4C8;</label>') +
+        (l.times && l.times.length === (isActive ? pts : l.pts).length ? '<button data-a="cal" class="ln-ic" title="Compare this recorded track with the time estimate, to calibrate it">&#x23F1;</button>' : '') +
         '<button data-a="zoom" class="ln-ic" title="Zoom to this line">&#x2316;</button>' +
         '<button data-a="dup" class="ln-ic" title="Duplicate (e.g. to try a variant)">&#x29C9;</button>' +
         '<button data-a="exp" class="ln-ic" title="Download as GPX">&#x1F4BE;</button>' +
@@ -1901,6 +2011,7 @@
       if (isActive) nameEl.onclick = startRename;
       if (!isActive) li.querySelector('[data-a=edit]').onclick = function () { activate(l.id); };
       li.querySelector('[data-a=zoom]').onclick = function () { fitTo(isActive ? pts : l.pts); };
+      var calBtn = li.querySelector('[data-a=cal]'); if (calBtn) calBtn.onclick = function () { calibrate([l]); };
       li.querySelector('[data-a=dup]').onclick = function () {
         var c = makeLine(l.name + ' (copy)', (isActive ? pts : l.pts).slice(), l.times ? l.times.slice() : null);
         lines.splice(lines.indexOf(l) + 1, 0, c); showLine(c); renderLines(); scheduleLinesSave();
