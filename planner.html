@@ -160,6 +160,19 @@
     </div>
     <table id="gr-table"><thead><tr><th>#</th><th>Map position</th><th>Error</th><th></th></tr></thead><tbody></tbody></table>
     <label class="row" style="justify-content:flex-start"><input id="gr-follow" type="checkbox" disabled> Follow the map: keep both views on the same spot and scale</label>
+    <div class="btns"><button id="gr-grid-open" title="Find the map's printed coordinate grid and use its crossings as hundreds of exact control points">&#x25A6; Auto from grid&hellip;</button></div>
+    <div id="gr-grid" class="grid-panel" hidden>
+      <b>Auto-georeference from the printed grid</b>
+      <div class="row">Grid colour <span id="gg-swatch" class="swatch" title="Not picked yet"></span><button id="gg-pick">Pick it on the scan</button></div>
+      <label class="row">Grid <select id="gg-crs"></select></label>
+      <label class="row">Line spacing <input id="gg-spacing" type="number" min="0" step="any" value="1000" style="width:90px"> <span id="gg-unit">m</span></label>
+      <div class="hint" style="margin:4px 0 2px">Line values come from:</div>
+      <label class="gg-opt"><input type="radio" name="gg-anchor" value="fit" checked> my control points (2 or more; rough is fine)</label>
+      <label class="gg-opt"><input type="radio" name="gg-anchor" value="pt"> one crossing: <button id="gg-cross">click it on the scan</button></label>
+      <input id="gg-coords" type="text" placeholder="its coordinates, e.g. 257000 6239000" style="width:100%">
+      <div class="btns"><button id="gg-run"><b>Find grid</b></button><button id="gg-close">Close</button></div>
+      <p id="gg-status" class="hint"></p>
+    </div>
     <label class="row">Correction
       <select id="gr-method">
         <option value="auto">Auto (best check error)</option>
@@ -177,6 +190,7 @@
 <script src="planner/planner.js"></script>
 <script src="planner/raster.js"></script>
 <script src="planner/warp.js"></script>
+<script src="planner/grid.js"></script>
 <script src="planner/georef.js"></script>
 </body>
 </html>

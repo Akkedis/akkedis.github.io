@@ -149,19 +149,51 @@
       var pr = nm.b.apply(null, Fn(P[i].u, P[i].v)), dx = pr[0] - merc[i].x, dy = pr[1] - merc[i].y;
       return Math.sqrt(dx * dx + dy * dy) * cosl[i];
     }
+    // many points (e.g. found from a printed grid): fit on an even subset of at most 300 (hand-placed points always
+    // included); the others are then genuine held-out checks
+    var S = [], MAXFIT = 300, nGrid = gcps.filter(function (g) { return g.grid; }).length;
+    if (nGrid >= 20) {
+      // plenty of grid crossings: they define the fit; hand-placed points become checks (their error shows if they are rough)
+      var gi = [];
+      gcps.forEach(function (g, i) { if (g.grid) gi.push(i); });
+      var st = gi.length / Math.min(gi.length, MAXFIT);
+      for (var q0 = 0; q0 < Math.min(gi.length, MAXFIT); q0++) S.push(gi[Math.floor(q0 * st)]);
+    } else if (n <= MAXFIT) for (var i0 = 0; i0 < n; i0++) S.push(i0);
+    else {
+      var manual = [], gridIdx = [];
+      gcps.forEach(function (g, i) { (g.grid ? gridIdx : manual).push(i); });
+      var room = Math.max(0, MAXFIT - manual.length), stride = gridIdx.length / Math.max(1, room);
+      S = manual.slice();
+      for (var q = 0; q < room && Math.floor(q * stride) < gridIdx.length; q++) S.push(gridIdx[Math.floor(q * stride)]);
+    }
+    var inS = new Uint8Array(n); S.forEach(function (i) { inS[i] = 1; });
     function evaluate(kind) {
-      var fitter = FITTERS[kind], F = fitter(P, corners);
+      var fitter = FITTERS[kind], PS = S.map(function (i) { return P[i]; }), F = fitter(PS, corners);
       if (!F) return null;
       var r = { kind: kind, F: F, errs: null, rms: null, resid: gcps.map(function (_, i) { return groundErr(i, F); }) };
-      // leave-one-out check: needs at least one point more than the method's minimum
-      if (n > METHODS[kind].min) {
-        var errs = [];
-        for (var i = 0; i < n; i++) {
-          var sub = P.slice(0, i).concat(P.slice(i + 1)), Fi = fitter(sub, corners);
-          errs.push(Fi ? groundErr(i, Fi) : Infinity);
+      var m = S.length;
+      if (m > METHODS[kind].min) {
+        var errs = new Array(n);
+        for (var i = 0; i < n; i++) if (!inS[i]) errs[i] = groundErr(i, F);      // not used in the fit: a real check
+        if (m <= 60) {
+          // leave one out
+          for (var k = 0; k < m; k++) {
+            var Fi = fitter(PS.slice(0, k).concat(PS.slice(k + 1)), corners);
+            errs[S[k]] = Fi ? groundErr(S[k], Fi) : Infinity;
+          }
+        } else {
+          // five-fold: each fifth predicted from the other four
+          for (var fold = 0; fold < 5; fold++) {
+            var train = [], test = [];
+            S.forEach(function (idx, j) { (j % 5 === fold ? test : train).push(idx); });
+            var Ff = fitter(train.map(function (idx) { return P[idx]; }), corners);
+            test.forEach(function (idx) { errs[idx] = Ff ? groundErr(idx, Ff) : Infinity; });
+          }
         }
         r.errs = errs;
-        r.rms = Math.sqrt(errs.reduce(function (s, e) { return s + e * e; }, 0) / n);
+        // with grid crossings, the headline figure is theirs; hand-placed checks are listed point by point
+        var use = errs.filter(function (e, i) { return nGrid >= 20 ? gcps[i].grid : true; });
+        r.rms = Math.sqrt(use.reduce(function (s2, e) { return s2 + e * e; }, 0) / use.length);
       }
       return r;
     }

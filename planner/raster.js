@@ -417,5 +417,6 @@
     }
   });
 
-  window.Raster = { open: open, Layer: RasterLayer, parseTiff: parseTiff };
+  window.Raster = { open: open, Layer: RasterLayer, parseTiff: parseTiff, crsDef: crsDef,
+                   loadProj4: function () { return loadScript(PROJ4_JS); } };
 })();

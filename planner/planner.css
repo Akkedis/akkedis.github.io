@@ -136,3 +136,11 @@ body.gr-open #main { margin-right: min(46vw, 640px); }
 .adj-row output { text-align: right; color: #555; font-variant-numeric: tabular-nums; }
 .adj-details { margin: 6px 0; }
 .adj-details summary { cursor: pointer; font-size: 13px; }
+
+/* auto-georeference from grid */
+.grid-panel { border: 1px solid #c2185b; border-radius: 4px; padding: 6px 8px; margin: 6px 0; background: #fff8fb; }
+.grid-panel .row { margin: 4px 0; }
+.swatch { display: inline-block; width: 22px; height: 16px; border: 1px solid #888; border-radius: 3px; background: repeating-linear-gradient(45deg, #eee 0 4px, #fff 4px 8px); flex: none; }
+.gg-opt { display: block; font-size: 13px; margin: 2px 0; }
+.gg-opt button { padding: 0 6px; font-size: 12px; }
+#gr-table tr.grid-row td { color: #555; font-style: italic; }

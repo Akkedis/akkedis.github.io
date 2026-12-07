@@ -277,9 +277,11 @@
       imgMap = L.map('gr-image', { crs: L.CRS.Simple, minZoom: -8, maxZoom: 3, zoomSnap: 0, zoomDelta: 0.5, wheelPxPerZoomLevel: 120, attributionControl: false });
       imgMarkers.addTo(imgMap);
       imgMap.on('move zoomend', syncMapToImage);
+      P.imgMap = imgMap;
       imgMap.on('click', function (e) {
         var u = e.latlng.lng, v = -e.latlng.lat;
         if (u < 0 || v < 0 || u > editing.w || v > editing.h) return;
+        if (grMode) { gridPick(u, v); return; }
         pending = { u: u, v: v }; renderMarkers();
         step();
       });
@@ -302,7 +304,7 @@
   function closeEditor() {
     if (!editing) return;
     save(editing);
-    editing = null; pending = null; P.clickHandler = null;
+    editing = null; pending = null; P.clickHandler = null; grMode = null; gridCross = null;
     $('map').classList.remove('mode-gcp');
     imgMarkers.clearLayers(); mapMarkers.clearLayers(); map.removeLayer(mapMarkers);
     $('gr-panel').hidden = true; document.body.classList.remove('gr-open');
@@ -310,6 +312,152 @@
     renderList();
   }
   $('gr-close').onclick = closeEditor;
+
+  // ---------------- auto-georeference from a printed grid ----------------
+  var grMode = null, gridColor = null, gridCross = null;
+  var dotRendererImg = L.canvas({ padding: 0.2 }), dotRendererMap = L.canvas({ padding: 0.2 });
+  var GRID_CRS = [['utm34', 'UTM zone 34 South (WGS84)'], ['utm33', 'UTM zone 33 South (WGS84)'], ['utm35', 'UTM zone 35 South (WGS84)'],
+                  ['utm36', 'UTM zone 36 South (WGS84)']];
+  [15, 17, 19, 21, 23, 25, 27, 29, 31, 33].forEach(function (z) { GRID_CRS.push(['lo' + z, 'Lo' + z + ' (Hartebeesthoek94), Y and X']); });
+  GRID_CRS.push(['ll', 'Latitude / longitude (spacing in minutes)']);
+  GRID_CRS.forEach(function (c) { var o = document.createElement('option'); o.value = c[0]; o.textContent = c[1]; $('gg-crs').appendChild(o); });
+  $('gg-crs').onchange = function () {
+    var ll = this.value === 'll';
+    $('gg-unit').textContent = ll ? 'minutes' : 'm';
+    $('gg-coords').placeholder = ll ? "its coordinates, e.g. 33°58'S 18°22'E" : /^lo/.test(this.value) ? 'its coordinates (Y X), e.g. -55000 3760000' : 'its coordinates (E N), e.g. 257000 6239000';
+    if (ll && +$('gg-spacing').value > 10) $('gg-spacing').value = 1;
+    if (!ll && +$('gg-spacing').value < 10) $('gg-spacing').value = 1000;
+  };
+  function gridProj(key) {
+    if (key === 'll') return Promise.resolve({ fwd: function (ll) { return [ll.lng, ll.lat]; }, inv: function (x, y) { return L.latLng(y, x); }, wsu: false });
+    var def = /^utm/.test(key) ? '+proj=utm +zone=' + key.slice(3) + ' +south +datum=WGS84 +units=m +no_defs' : Raster.crsDef(2046 + (+key.slice(2) - 15) / 2);
+    return Raster.loadProj4().then(function () {
+      var tr = proj4('EPSG:4326', def);
+      return { fwd: function (ll) { return tr.forward([ll.lng, ll.lat]); }, inv: function (x, y) { var r = tr.inverse([x, y]); return L.latLng(r[1], r[0]); }, wsu: /^lo/.test(key) };
+    });
+  }
+  function ggStatus(t) { $('gg-status').textContent = t; }
+  $('gr-grid-open').onclick = function () { $('gr-grid').hidden = !$('gr-grid').hidden; };
+  $('gg-close').onclick = function () { $('gr-grid').hidden = true; grMode = null; };
+  $('gg-pick').onclick = function () { grMode = 'color'; ggStatus('Click on a grid line in the scan (zoom in so the line is a few pixels wide).'); };
+  $('gg-cross').onclick = function () {
+    grMode = 'cross'; document.querySelector('input[name=gg-anchor][value=pt]').checked = true;
+    ggStatus('Click exactly on a grid crossing in the scan, then type its coordinates below.');
+  };
+  function gridPick(u, v) {
+    var mode = grMode; grMode = null;
+    if (mode === 'cross') { gridCross = { u: u, v: v }; renderMarkers(); ggStatus('Crossing marked. Type its coordinates, then Find grid.'); $('gg-coords').focus(); return; }
+    // the line colour: within a few pixels, the pixel least like the surrounding paper
+    Promise.resolve(editing.bmp).then(function (img) {
+      if (!img) return;
+      var R = 5, c = document.createElement('canvas'); c.width = c.height = 2 * R + 1;
+      var g = c.getContext('2d'); g.drawImage(img, u - R, v - R, 2 * R + 1, 2 * R + 1, 0, 0, 2 * R + 1, 2 * R + 1);
+      var d = g.getImageData(0, 0, 2 * R + 1, 2 * R + 1).data, px = [];
+      for (var i = 0; i < d.length; i += 4) px.push([d[i], d[i + 1], d[i + 2]]);
+      var med = [0, 1, 2].map(function (k) { var a = px.map(function (p) { return p[k]; }).sort(function (x, y) { return x - y; }); return a[a.length >> 1]; });
+      // favour pixels right under the click (within 2 px), so a nearby contour or label does not win
+      var best = px[0], bd = -1, side = 2 * R + 1;
+      px.forEach(function (p, i) {
+        var dx = (i % side) - R, dy = Math.floor(i / side) - R, near = Math.max(Math.abs(dx), Math.abs(dy)) <= 2 ? 1 : 0.55;
+        var dd = Math.hypot(p[0] - med[0], p[1] - med[1], p[2] - med[2]) * near;
+        if (dd > bd) { bd = dd; best = p; }
+      });
+      gridColor = best;
+      $('gg-swatch').style.background = 'rgb(' + best.join(',') + ')'; $('gg-swatch').title = 'rgb(' + best.join(', ') + ')';
+      ggStatus(bd < 25 ? 'That spot looks almost like the paper; zoom in and click right on a grid line.' : 'Grid colour picked.');
+    });
+  }
+  function median(a) { var b = a.slice().sort(function (x, y) { return x - y; }); return b[b.length >> 1]; }
+  /** Values of a family's lines from rough positions: value(k) = c0 + s*k, with s = +-spacing and c0 a whole multiple of the spacing. */
+  function lineValues(byLine, sp) {
+    var ks = Object.keys(byLine).map(Number), meds = ks.map(function (k) { return median(byLine[k]); });
+    var mk = ks.reduce(function (a, b) { return a + b; }, 0) / ks.length, mm = meds.reduce(function (a, b) { return a + b; }, 0) / meds.length, cov = 0;
+    ks.forEach(function (k, i) { cov += (k - mk) * (meds[i] - mm); });
+    var s = cov >= 0 ? sp : -sp, votes = {};
+    ks.forEach(function (k, i) { var c0 = Math.round((meds[i] - s * k) / sp); votes[c0] = (votes[c0] || 0) + 1; });
+    var best = null; Object.keys(votes).forEach(function (c) { if (best === null || votes[c] > votes[best]) best = c; });
+    return { c0: +best * sp, s: s, agree: votes[best] / ks.length };
+  }
+  $('gg-run').onclick = function () {
+    var rec = editing; if (!rec) return;
+    var crs = $('gg-crs').value, sp = +$('gg-spacing').value, mode = document.querySelector('input[name=gg-anchor]:checked').value;
+    if (!gridColor) { ggStatus('First pick the grid colour on the scan.'); return; }
+    if (!(sp > 0)) { ggStatus('Enter the grid line spacing.'); return; }
+    var spU = crs === 'll' ? sp / 60 : sp;      // grid units: metres, or degrees for latitude/longitude
+    var manual = rec.gcps.filter(function (g) { return !g.grid; });
+    if (mode === 'fit' && manual.length < 2) { ggStatus('Add at least 2 control points first (rough is fine), or use "one crossing".'); return; }
+    var anchorXY = null;
+    if (mode === 'pt') {
+      if (!gridCross) { ggStatus('Click a grid crossing on the scan first.'); return; }
+      var txt = $('gg-coords').value.trim();
+      if (crs === 'll') { var c = P.parseCoord(txt); if (c) anchorXY = [c[1], c[0]]; }
+      else { var nums = txt.replace(/,/g, ' ').split(/\s+/).map(Number).filter(function (x) { return !isNaN(x); }); if (nums.length === 2) anchorXY = nums; }
+      if (!anchorXY) { ggStatus('Type the crossing\'s coordinates, e.g. ' + $('gg-coords').placeholder.replace(/^.*e\.g\. /, '')); return; }
+    }
+    var btn = $('gg-run'); btn.disabled = true;
+    var fitBefore = mode === 'fit' ? Warp.fit(manual, 'auto', rec.w, rec.h) : null;
+    Promise.all([Promise.resolve(rec.bmp), gridProj(crs)]).then(function (r) {
+      var img = r[0], proj = r[1];
+      if (!img) throw new Error('the image could not be opened');
+      return Grid.detect(img, { color: gridColor, progress: function (f, t) { ggStatus(t + '… ' + Math.round(f * 100) + '%'); } }).then(function (res) {
+        var C = res.crossings, F = res.families, spPx = (F[0].spacing + F[1].spacing) / 2;
+        if (C.length < 6) throw new Error('only ' + C.length + ' grid crossings found');
+        var valX, valY, xFam;   // which family carries the X (easting / Y-Lo / longitude) values
+        if (mode === 'fit') {
+          var G = C.map(function (c) { return proj.fwd(fitBefore.T(c.u, c.v)); });
+          // the family along whose lines X stays constant carries the X values
+          var spread = [0, 1].map(function (fam) {
+            var by = {}; C.forEach(function (c, i) { var k = fam ? c.b : c.a; (by[k] = by[k] || []).push(G[i][0]); });
+            var sds = Object.keys(by).filter(function (k) { return by[k].length > 2; }).map(function (k) { var a = by[k], m = a.reduce(function (x, y) { return x + y; }, 0) / a.length; return Math.sqrt(a.reduce(function (s, x) { return s + (x - m) * (x - m); }, 0) / a.length); });
+            return median(sds.length ? sds : [Infinity]);
+          });
+          xFam = spread[0] <= spread[1] ? 0 : 1;
+          var byX = {}, byY = {};
+          C.forEach(function (c, i) { var kx = xFam ? c.b : c.a, ky = xFam ? c.a : c.b; (byX[kx] = byX[kx] || []).push(G[i][0]); (byY[ky] = byY[ky] || []).push(G[i][1]); });
+          valX = lineValues(byX, spU); valY = lineValues(byY, spU);
+          if (valX.agree < 0.6 || valY.agree < 0.6)
+            throw new Error('your control points are too rough to tell the grid lines apart (they need to be within about half a grid square); add or correct points, or use "one crossing"');
+        } else {
+          // one crossing: lines nearer horizontal carry northing; values grow upwards and to the right (Lo: downwards and to the left)
+          var near = null;
+          C.forEach(function (c) { var d = Math.hypot(c.u - gridCross.u, c.v - gridCross.v); if (!near || d < near.d) near = { d: d, c: c }; });
+          if (!near || near.d > spPx * 0.4) throw new Error('no grid crossing was found where you clicked; click exactly on a crossing');
+          xFam = Math.abs(F[0].d[0]) > Math.abs(F[0].d[1]) ? 1 : 0;       // family 0 horizontal-ish -> it is the northing family
+          var nX = F[xFam].n, nY = F[1 - xFam].n, flip = proj.wsu ? -1 : 1;
+          var sX = (nX[0] > 0 ? 1 : -1) * flip * spU, sY = (nY[1] < 0 ? 1 : -1) * flip * spU;
+          var kx0 = xFam ? near.c.b : near.c.a, ky0 = xFam ? near.c.a : near.c.b;
+          valX = { c0: anchorXY[0] - sX * kx0, s: sX }; valY = { c0: anchorXY[1] - sY * ky0, s: sY };
+        }
+        // scale check: how many metres one scan pixel covers must be plausible, and must agree with the
+        // control points if there are any (guards against counting only every 5th, thicker line)
+        var probe = C[0], kx1 = xFam ? probe.b : probe.a, ky1 = xFam ? probe.a : probe.b;
+        var p0 = proj.inv(valX.c0 + valX.s * kx1, valY.c0 + valY.s * ky1), p1 = proj.inv(valX.c0 + valX.s * (kx1 + 1), valY.c0 + valY.s * ky1);
+        var mPerPx = p0.distanceTo(p1) / spPx;
+        if (manual.length >= 2) {
+          var fm = fitBefore || Warp.fit(manual, 'auto', rec.w, rec.h);
+          if (fm) {
+            var mFit = fm.T(rec.w / 2, rec.h / 2).distanceTo(fm.T(rec.w / 2 + 100, rec.h / 2)) / 100;
+            if (mPerPx / mFit > 1.6 || mFit / mPerPx > 1.6)
+              throw new Error('the grid found (' + spPx.toFixed(0) + ' px between lines) does not match the scale of your control points; check the line spacing you typed (about ' +
+                (crs === 'll' ? (mFit * spPx / 1852).toFixed(2) + ' minutes' : Math.round(mFit * spPx) + ' m') + ' would fit) or the colour');
+          }
+        }
+        if (mPerPx < 0.05 || mPerPx > 200) throw new Error('the scale this gives (' + mPerPx.toFixed(2) + ' m per pixel) is not plausible; check the line spacing');
+        var pts = C.map(function (c) {
+          var kx = xFam ? c.b : c.a, ky = xFam ? c.a : c.b, ll = proj.inv(valX.c0 + valX.s * kx, valY.c0 + valY.s * ky);
+          return { u: c.u, v: c.v, lat: ll.lat, lng: ll.lng, grid: true };
+        });
+        rec.gcps = rec.gcps.filter(function (g) { return !g.grid; }).concat(pts);
+        rec.visible = true; gridCross = null;
+        refresh();
+        var f = rec.fit;
+        ggStatus('Found ' + pts.length + ' grid crossings (lines ' + spPx.toFixed(0) + ' px apart = ' + sp + (crs === 'll' ? '\u2032' : ' m') + ', so ' + mPerPx.toFixed(2) + ' m per scan pixel). ' +
+          (manual.length ? 'Your ' + manual.length + ' own point(s) are now only used as checks; delete any with a large error. ' : '') +
+          (f && f.rms !== null && isFinite(f.rms) ? f.label + ', check error ' + f.rms.toFixed(1) + ' m.' : ''));
+      });
+    }).catch(function (e) { ggStatus('Could not finish: ' + e.message); })
+      .then(function () { btn.disabled = false; });
+  };
 
   // ---------------- keep the scan and the main map on the same spot and scale ----------------
   var syncing = false, lastUV = null, MERC = L.CRS.EPSG3857;
@@ -409,14 +557,22 @@
   function renderMarkers() {
     imgMarkers.clearLayers(); mapMarkers.clearLayers();
     if (!editing) return;
+    var num = 0;
     editing.gcps.forEach(function (g, i) {
-      var mi = L.marker(uvToLL(g.u, g.v), { icon: gcpIcon(i + 1), draggable: true }).addTo(imgMarkers);
+      if (g.grid) {
+        L.circleMarker(uvToLL(g.u, g.v), { radius: 2.5, color: '#c2185b', weight: 1, fillOpacity: 0.8, interactive: false, renderer: dotRendererImg }).addTo(imgMarkers);
+        L.circleMarker([g.lat, g.lng], { radius: 2.5, color: '#c2185b', weight: 1, fillOpacity: 0.8, interactive: false, renderer: dotRendererMap }).addTo(mapMarkers);
+        return;
+      }
+      num++;
+      var mi = L.marker(uvToLL(g.u, g.v), { icon: gcpIcon(num), draggable: true }).addTo(imgMarkers);
       mi.on('dragend', function (e) { g.u = e.target.getLatLng().lng; g.v = -e.target.getLatLng().lat; refresh(); });
-      var mm = L.marker([g.lat, g.lng], { icon: gcpIcon(i + 1), draggable: true, bubblingMouseEvents: false }).addTo(mapMarkers);
+      var mm = L.marker([g.lat, g.lng], { icon: gcpIcon(num), draggable: true, bubblingMouseEvents: false }).addTo(mapMarkers);
       mm.on('dragend', function (e) { var p = e.target.getLatLng(); g.lat = p.lat; g.lng = p.lng; refresh(); });
       mm.on('click', function (e) { L.DomEvent.stop(e); });
     });
     if (pending) L.marker(uvToLL(pending.u, pending.v), { icon: gcpIcon('?', true), interactive: false }).addTo(imgMarkers);
+    if (gridCross) L.marker(uvToLL(gridCross.u, gridCross.v), { icon: gcpIcon('+', true), interactive: false }).addTo(imgMarkers);
   }
   function renderTable() {
     var tb = $('gr-table').querySelector('tbody'); tb.innerHTML = '';
@@ -426,16 +582,28 @@
       errs.forEach(function (e, i) { if (e > mx) { mx = e; worst = i; } });
       if (mx < Math.max(3 * med, 10)) worst = -1;      // only flag a point that is clearly off compared with the rest
     }
+    var num = 0, gridErrs = [], gridN = 0;
     editing.gcps.forEach(function (g, i) {
+      if (g.grid) { gridN++; if (errs && isFinite(errs[i])) gridErrs.push(errs[i]); return; }
+      num++;
       var tr = document.createElement('tr');
       if (i === worst) { tr.className = 'bad'; tr.title = 'Much larger than the others: probably mis-clicked'; }
       var e = errs ? errs[i] : null;
-      tr.innerHTML = '<td>' + (i + 1) + '</td><td>' + g.lat.toFixed(5) + ', ' + g.lng.toFixed(5) + '</td><td>' +
+      tr.innerHTML = '<td>' + num + '</td><td>' + g.lat.toFixed(5) + ', ' + g.lng.toFixed(5) + '</td><td>' +
         (e === null ? '&ndash;' : isFinite(e) ? Math.round(e) + ' m' : '?') + '</td><td><button title="Delete">&#x2715;</button></td>';
       tr.querySelector('button').onclick = function () { editing.gcps.splice(i, 1); refresh(); };
       tr.ondblclick = function () { map.panTo([g.lat, g.lng]); imgMap.panTo(uvToLL(g.u, g.v)); };
       tb.appendChild(tr);
     });
+    if (gridN) {
+      gridErrs.sort(function (a, b) { return a - b; });
+      var trg = document.createElement('tr'); trg.className = 'grid-row';
+      trg.innerHTML = '<td>&#x25A6;</td><td>' + gridN + ' grid crossings</td><td>' + (gridErrs.length ? gridErrs[Math.floor(gridErrs.length / 2)].toFixed(1) + ' m' : '&ndash;') +
+        '</td><td><button title="Remove the grid points">&#x2715;</button></td>';
+      trg.title = 'Median check error of the grid crossings';
+      trg.querySelector('button').onclick = function () { editing.gcps = editing.gcps.filter(function (g) { return !g.grid; }); refresh(); };
+      tb.insertBefore(trg, tb.firstChild);
+    }
     var txt = '';
     if (f) {
       txt = (f.auto ? 'Auto: ' : '') + f.label + '. ';
