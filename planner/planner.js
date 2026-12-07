@@ -800,6 +800,7 @@
     if (measure.active) finishMeasure();
     measure.pts = []; measure.layer.clearLayers(); measureLine.setLatLngs([]); rubber.setLatLngs([]);
     $('measure-box').hidden = true;
+    document.querySelector('.pp-head').classList.remove('measuring');
   }
   function pathLen(a) { var t = 0; for (var i = 1; i < a.length; i++) t += a[i - 1].distanceTo(a[i]); return t; }
   function bearing(a, b) {
@@ -810,6 +811,7 @@
   var measureToken = 0;
   function updateMeasureBox(cursor) {
     var mp = measure.pts, box = $('measure-box');
+    document.querySelector('.pp-head').classList.toggle('measuring', !!mp.length);
     if (!mp.length) { box.hidden = true; return; }
     var all = cursor ? mp.concat([cursor]) : mp, total = pathLen(all);
     var last = all.length > 1 ? all[all.length - 2].distanceTo(all[all.length - 1]) : 0;
