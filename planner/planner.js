@@ -408,7 +408,7 @@
   }
   map.on('moveend', function () { renderHandles(); persist(); });
 
-  // ---- selecting several points: Shift+drag (or Ctrl+drag) a box ----
+  // ---- selecting several points: Shift+drag or Ctrl+drag a box; Ctrl+Shift+drag adds (Leaflet's Shift box-zoom is off) ----
   var pointSel = new Set(), suppressClick = false;
   var selMarks = L.layerGroup().addTo(map);
   function renderPointSel(fast) {
@@ -459,7 +459,7 @@
     el.addEventListener('mousedown', function (e) {
       if (e.button !== 0 || !(e.shiftKey || e.ctrlKey || e.metaKey) || Planner.clickHandler) return;
       if (e.target.closest('.leaflet-marker-icon, .leaflet-control, .leaflet-popup')) return;
-      start = map.mouseEventToContainerPoint(e); additive = e.ctrlKey || e.metaKey;
+      start = map.mouseEventToContainerPoint(e); additive = (e.ctrlKey || e.metaKey) && e.shiftKey;   // Ctrl+Shift adds to the selection
       map.dragging.disable();
     }, true);
     window.addEventListener('mousemove', function (e) {
@@ -529,7 +529,7 @@
       ? (mode === 'off' ? 'Choose Route or Straight, then click the map to set the start.' : 'Click the map to set the start.')
       : (mode === 'route' ? 'Click to route on to the next spot (Shift+click: straight). ' :
          mode === 'straight' ? 'Click to add a straight section (Shift+click: routed). ' : '') +
-        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more. Shift+drag a box to select several points.';
+        'Drag any point to move it, drag the small dots to add a bend, or click the line to add a point. Right-click a point to delete it; click it for more. Shift+drag or Ctrl+drag a box to select several points (Ctrl+Shift+drag adds to the selection); then drag one to move them all, or press Delete.';
     $('hint').textContent = h + (extra ? ' ' + extra : '');
   }
 
@@ -876,16 +876,21 @@
     }
     hit.addEventListener('mousemove', function (evt) {
       var i = idxAt(evt); hover(i);
+      if (dragFrom !== null && !evt.buttons) dragFrom = null;     // button released somewhere we did not see
       if (dragFrom !== null && Math.abs(i - dragFrom) > 1) { sel = { a: Math.min(dragFrom, i), b: Math.max(dragFrom, i) }; showSelection(); }
     });
     hit.addEventListener('mouseleave', function () { hover(-1); });
-    hit.addEventListener('mousedown', function (evt) { dragFrom = idxAt(evt); evt.preventDefault(); });
-    window.addEventListener('mouseup', function up(evt) {
-      window.removeEventListener('mouseup', up);
-      if (dragFrom === null) return;
-      var i = idxAt(evt);
-      if (Math.abs(i - dragFrom) <= 1) { clearSelection(); map.panTo(prof.p[i]); }
-      dragFrom = null;
+    hit.addEventListener('mousedown', function (evt) {
+      if (evt.button !== 0) return;
+      dragFrom = idxAt(evt); evt.preventDefault();
+      // listen for the release of this drag only (wherever it happens)
+      window.addEventListener('mouseup', function up(e2) {
+        window.removeEventListener('mouseup', up);
+        if (dragFrom === null) return;
+        var i = idxAt(e2);
+        if (Math.abs(i - dragFrom) <= 1) { clearSelection(); map.panTo(prof.p[i]); }
+        dragFrom = null;
+      });
     });
     // touch: tap / drag to inspect
     hit.addEventListener('touchmove', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); evt.preventDefault(); }, { passive: false });
@@ -975,10 +980,44 @@
     setTimeout(function () { map.invalidateSize(); drawChart(); }, 30);
   };
   if (saved.ppOpen !== false) { $('profile-panel').classList.remove('collapsed'); $('pp-toggle').innerHTML = '&#x25BE;'; }
-  var lastW = 0;
+  // drag the top edge of the profile panel to make it taller or shorter
+  var PP_MIN = 120;
+  function ppMax() { return Math.max(PP_MIN, Math.round(window.innerHeight * 0.6)); }
+  function setPpHeight(h) {
+    h = Math.max(PP_MIN, Math.min(ppMax(), Math.round(h)));
+    $('profile-panel').style.setProperty('--pp-h', h + 'px');
+    return h;
+  }
+  if (saved.ppHeight) setPpHeight(saved.ppHeight);
+  (function () {
+    var grip = $('pp-resize'), startY = 0, startH = 0, dragging = false;
+    function move(y) { setPpHeight(startH + (startY - y)); map.invalidateSize({ pan: false }); }
+    function end() {
+      if (!dragging) return; dragging = false; document.body.classList.remove('resizing');
+      saved.ppHeight = $('profile-panel').getBoundingClientRect().height; persist(); map.invalidateSize();
+    }
+    grip.addEventListener('mousedown', function (e) {
+      if ($('profile-panel').classList.contains('collapsed')) return;
+      e.preventDefault(); dragging = true; startY = e.clientY; startH = $('profile-panel').getBoundingClientRect().height;
+      document.body.classList.add('resizing');
+      function mm(ev) { if (!ev.buttons) { up(); return; } move(ev.clientY); }
+      function up() { window.removeEventListener('mousemove', mm); window.removeEventListener('mouseup', up); end(); }
+      window.addEventListener('mousemove', mm); window.addEventListener('mouseup', up);
+    });
+    grip.addEventListener('touchstart', function (e) {
+      if ($('profile-panel').classList.contains('collapsed')) return;
+      dragging = true; startY = e.touches[0].clientY; startH = $('profile-panel').getBoundingClientRect().height;
+      function tm(ev) { move(ev.touches[0].clientY); ev.preventDefault(); }
+      function te() { window.removeEventListener('touchmove', tm); window.removeEventListener('touchend', te); end(); }
+      window.addEventListener('touchmove', tm, { passive: false }); window.addEventListener('touchend', te);
+    }, { passive: true });
+    grip.addEventListener('dblclick', function () { saved.ppHeight = setPpHeight(210); persist(); map.invalidateSize(); });
+    window.addEventListener('resize', function () { if (saved.ppHeight) setPpHeight(saved.ppHeight); });
+  })();
+  var lastW = 0, lastH = 0;
   new ResizeObserver(function () {
-    if (chartEl.clientWidth === lastW) return;
-    lastW = chartEl.clientWidth;
+    if (chartEl.clientWidth === lastW && chartEl.clientHeight === lastH) return;
+    lastW = chartEl.clientWidth; lastH = chartEl.clientHeight;
     clearTimeout(drawChart._t); drawChart._t = setTimeout(drawChart, 80);
   }).observe(chartEl);
 
