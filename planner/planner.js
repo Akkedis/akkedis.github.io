@@ -615,7 +615,7 @@
   // ---- handles ----
   var MAX_HANDLES = 400;
   function icon(cls, size) { return L.divIcon({ className: cls, iconSize: [size, size] }); }
-  var ICONS = { v: icon('vtx', 10), vSel: icon('vtx vtx-sel', 16), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
+  var ICONS = { v: icon('vtx', 10), vSel: icon('vtx vtx-sel', 12), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
 
   function renderHandles() {
     handles.clearLayers();
@@ -705,15 +705,14 @@
     selMarks.clearLayers();
     if (!pointSel.size) { $('sel-bar').hidden = true; removeMoveHandle(); return; }
     pointSel.forEach(function (j) {
-      if (pts[j]) L.circleMarker(pts[j], { radius: 6, color: '#000', weight: 2, fillColor: '#ffd600', fillOpacity: 1, interactive: false }).addTo(selMarks);
+      if (pts[j]) L.circleMarker(pts[j], { radius: 4.5, color: '#333', weight: 1.5, fillColor: '#ffd600', fillOpacity: 1, interactive: false }).addTo(selMarks);
     });
     // the selected stretches of the line (runs of consecutive selected points), drawn in yellow under the dots
     var idxs = Array.from(pointSel).sort(function (a, b) { return a - b; }), run = [];
     var flush = function () {
       if (run.length > 1) {
         var seg = run.map(function (j) { return pts[j]; });
-        L.polyline(seg, { color: '#000', weight: 10, opacity: 0.35, interactive: false }).addTo(selMarks);
-        L.polyline(seg, { color: '#ffd600', weight: 6, opacity: 0.95, interactive: false }).addTo(selMarks);
+        L.polyline(seg, { color: '#ffd600', weight: 4, opacity: 0.75, interactive: false }).addTo(selMarks);
       }
       run = [];
     };

@@ -52,7 +52,7 @@ footer { border-top: 1px solid #e3e3e3; padding-top: 8px; }
 
 /* track handles */
 .vtx { background: #fff; border: 2px solid var(--line-color, #c2185b); border-radius: 50%; }
-.vtx-sel { border: 2px solid #000 !important; background: #ffd600 !important; box-shadow: 0 0 0 3px rgba(255, 214, 0, .55), 0 0 6px rgba(0, 0, 0, .5); }
+.vtx-sel { border: 1.5px solid #333 !important; background: #ffd600 !important; }
 #sel-bar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 900; background: #fff; border: 1px solid #1565c0; border-radius: 4px; padding: 4px 8px; display: flex; gap: 6px; align-items: center; box-shadow: 0 1px 4px rgba(0,0,0,.25); white-space: nowrap; }
 #sel-bar button { padding: 1px 8px; }
 #sel-count { color: #1565c0; font-weight: 600; }
