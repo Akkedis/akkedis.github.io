@@ -349,6 +349,12 @@
   map.on('locationerror', function (e) { toast('Location unavailable: ' + e.message); });
 
   $('tm-calibrate').onclick = function () { calibrate(lines); };
+  document.querySelectorAll('.pp-view button').forEach(function (b) {
+    b.onclick = function () {
+      saved.ppView = b.dataset.v; persist();
+      if ($('profile-panel').classList.contains('collapsed')) $('pp-toggle').click(); else drawChart();
+    };
+  });
   $('pp-cmp').value = saved.cmpMode || 'effort';
   $('pp-cmp').onchange = function () { saved.cmpMode = this.value; persist(); drawChart(); };
   // ---- time-estimate settings (wired up once the whole script has run: timeCfg is defined further down) ----
@@ -1472,8 +1478,119 @@
     var raw = range / n, p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
     return (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
   }
+  // ======================================================================
+  //  Speed vs slope: every ~100 m of moving on recorded tracks as a dot, with the time-estimate model as a curve
+  // ======================================================================
+  /** ~100 m pieces of a recorded track: slope (%) and moving speed (km/h); computed once, then drawChart() runs again. */
+  function speedPieces(l, trackPts) {
+    var key = trackPts.length + ':' + trackPts[0] + ':' + trackPts[trackPts.length - 1];
+    if (l._speed && l._speed.key === key) return l._speed.v;
+    if (l._speedBusy === key) return null;
+    l._speedBusy = key;
+    loadDem(trackPts).then(function () {
+      var P = trackPts, n = P.length, t = l.times.map(function (x) { return new Date(x).getTime(); });
+      var e = P.map(function (q) { var v = elevSync(q[0], q[1]); return isNaN(v) ? 0 : v; });
+      var es = e.map(function (_, i) { var a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2), s2 = 0; for (var k = a; k <= b; k++) s2 += e[k]; return s2 / (b - a + 1); });
+      var stop = new Uint8Array(n);
+      for (var a = 0; a < n - 1; ) {
+        var b = a;
+        while (b + 1 < n && dist(P[a], P[b + 1]) <= 25 && Math.abs(es[b + 1] - es[a]) <= 8) b++;
+        if (b > a && (t[b] - t[a]) / 1000 >= 120) { for (var q = a + 1; q <= b; q++) stop[q] = 1; a = b; } else a++;
+      }
+      var out = [], i0 = 0, dd = 0, mv = 0;
+      for (var i = 1; i < n; i++) {
+        var seg = dist(P[i - 1], P[i]), dt = (t[i] - t[i - 1]) / 3600000;
+        if (!(dt >= 0)) continue;
+        if (!stop[i]) { dd += seg; mv += dt; }
+        if (dd >= 100 || i === n - 1) {
+          var dh = es[i] - es[i0];
+          if (dd >= 50 && mv > 20 / 3600) {
+            var v = dd / 1000 / mv, g = dh / dd * 100;
+            if (v < 10 && Math.abs(g) < 80) out.push({ g: g, v: v, d: dd });
+          }
+          i0 = i; dd = 0; mv = 0;
+        }
+      }
+      l._speed = { key: key, v: out }; l._speedBusy = null;
+      drawChart();
+    });
+    return null;
+  }
+  /** Moving speed (km/h) the current time settings assume on a slope of g %. */
+  function modelSpeed(g) {
+    var c = timeCfg, hPerKm;
+    if (c.method === 'tobler') {
+      var k = c.flat / (6 * Math.exp(-3.5 * 0.05));
+      hPerKm = 1 / (k * 6 * Math.exp(-3.5 * Math.abs(g / 100 + 0.05)));
+    } else {
+      hPerKm = 1 / c.flat + Math.max(0, g) * 10 / c.climb;
+      if (c.method === 'langmuir' && g < 0) {
+        var deg = Math.atan(-g / 100) * 180 / Math.PI, drop = -g * 10;
+        if (deg >= 5 && deg <= 12) hPerKm -= drop / 300 * (10 / 60); else if (deg > 12) hPerKm += drop / 300 * (10 / 60);
+      }
+    }
+    return 1 / (hPerKm * c.factor);
+  }
+  function drawSpeedChart(W, H) {
+    var series = [], al = activeLine();
+    if (al && al.times && al.times.length === pts.length) series.push({ l: al, pts: pts, color: al.color, name: al.name });
+    lines.forEach(function (l) {
+      if (l.id !== activeId && l.visible && l.inProfile && l.times && l.times.length === l.pts.length) series.push({ l: l, pts: l.pts, color: l.color, name: l.name });
+    });
+    var lg = $('pp-lines'); lg.innerHTML = '';
+    if (!series.length) {
+      chartEl.innerHTML = '<p class="hint" style="padding:8px">Edit a recorded track (a GPX with timestamps), or tick &#x1F4C8; on recorded tracks in the Lines list, to see your speed against the slope.</p>';
+      return;
+    }
+    var pending = false;
+    series.forEach(function (sr) { sr.p = speedPieces(sr.l, sr.pts); if (!sr.p) pending = true; });
+    if (pending && series.every(function (sr) { return !sr.p; })) { chartEl.innerHTML = '<p class="hint" style="padding:8px">Measuring speeds…</p>'; return; }
+    var m = { l: 40, r: 12, t: 8, b: 22 }, w = W - m.l - m.r, h = H - m.t - m.b;
+    var G0 = -45, G1 = 45, vMax = 6;
+    series.forEach(function (sr) { (sr.p || []).forEach(function (q) { if (q.v > vMax) vMax = q.v; }); });
+    vMax = Math.min(10, Math.ceil(vMax + 0.5));
+    var X = function (g) { return m.l + (Math.max(G0, Math.min(G1, g)) - G0) / (G1 - G0) * w; }, Y = function (v) { return m.t + h - Math.min(v, vMax) / vMax * h; };
+    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '">';
+    for (var v = 0; v <= vMax; v++) s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="#eee"/><text x="' + (m.l - 4) + '" y="' + (Y(v) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + v + '</text>';
+    for (var g = -40; g <= 40; g += 10) s += '<line x1="' + X(g) + '" x2="' + X(g) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="' + (g ? '#eee' : '#bbb') + '"/><text x="' + X(g) + '" y="' + (H - 6) + '" font-size="11" text-anchor="middle" fill="#666">' + (g > 0 ? '+' : '') + g + '%</text>';
+    s += '<text x="' + (m.l + 4) + '" y="' + (m.t + 11) + '" font-size="11" fill="#666">km/h</text>';
+    s += '<text x="' + (m.l + w - 4) + '" y="' + (m.t + h - 4) + '" font-size="11" fill="#999" text-anchor="end">steeper up →</text><text x="' + (m.l + 4) + '" y="' + (m.t + h - 4) + '" font-size="11" fill="#999">← steeper down</text>';
+    // dots, then each track's median per 5 % band, then the model
+    series.forEach(function (sr) {
+      (sr.p || []).forEach(function (q) {
+        s += '<circle cx="' + X(q.g).toFixed(1) + '" cy="' + Y(q.v).toFixed(1) + '" r="2.6" fill="' + sr.color + '" fill-opacity="0.4"><title>' + escapeXml(sr.name) + ': ' + Math.round(q.g) + '% · ' + q.v.toFixed(1) + ' km/h</title></circle>';
+      });
+    });
+    series.forEach(function (sr) {
+      if (!sr.p) return;
+      var bins = {};
+      sr.p.forEach(function (q) { var k = Math.round(q.g / 5) * 5; (bins[k] = bins[k] || []).push(q.v); });
+      var ks = Object.keys(bins).map(Number).filter(function (k) { return bins[k].length >= 3 && k >= G0 && k <= G1; }).sort(function (a, b) { return a - b; });
+      var path = '';
+      ks.forEach(function (k, i) { var a = bins[k].sort(function (x, y) { return x - y; }); path += (i ? 'L' : 'M') + X(k).toFixed(1) + ',' + Y(a[a.length >> 1]).toFixed(1); });
+      if (path) s += '<path d="' + path + '" fill="none" stroke="' + sr.color + '" stroke-width="2.5"><title>' + escapeXml(sr.name) + ': typical speed per 5 % of slope</title></path>';
+    });
+    var mp = '';
+    for (g = G0; g <= G1; g += 1) mp += (g === G0 ? 'M' : 'L') + X(g).toFixed(1) + ',' + Y(modelSpeed(g)).toFixed(1);
+    s += '<path d="' + mp + '" fill="none" stroke="#1a237e" stroke-width="2" stroke-dasharray="6 4"><title>Time estimate model: ' + escapeXml(timeSummary()) + '</title></path>';
+    s += '</svg>';
+    chartEl.innerHTML = s;
+    series.forEach(function (sr) {
+      var sp = document.createElement('span'); sp.className = 'pp-chip';
+      sp.innerHTML = '<i></i>'; sp.querySelector('i').style.background = sr.color;
+      sp.appendChild(document.createTextNode(sr.name + (sr.p ? ' (' + sr.p.length + ')' : ' …'))); lg.appendChild(sp);
+    });
+    var ms = document.createElement('span'); ms.className = 'pp-chip'; ms.title = timeSummary();
+    ms.innerHTML = '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>model'; lg.appendChild(ms);
+  }
+
   function drawChart() {
     var W = chartEl.clientWidth, H = chartEl.clientHeight;
+    var view = saved.ppView || 'profile';
+    document.querySelectorAll('.pp-view button').forEach(function (b) { b.classList.toggle('active', b.dataset.v === view); });
+    if ($('pp-cmp-wrap')) $('pp-cmp-wrap').hidden = true;
+    var gl = document.querySelector('.pp-head .legend'); if (gl) gl.style.display = view === 'speed' ? 'none' : '';
+    if (view === 'speed') { chartEl.innerHTML = ''; cg = null; if (W && H) drawSpeedChart(W, H); return; }
     chartEl.innerHTML = '';
     cg = null;
     var extra = profileOverlays();
