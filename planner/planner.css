@@ -9,7 +9,7 @@ button, select, input, .btn { font: inherit; }
 #app.sb-hidden #sidebar { display: none; }
 .sb-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; position: sticky; top: 0; background: #fafafa; z-index: 2; }
 .sb-head strong { font-size: 16px; }
-section { border-top: 1px solid #e3e3e3; padding: 8px 0 10px; }
+#sidebar section { border-top: 1px solid #e3e3e3; padding: 8px 0 10px; }
 h3 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #666; }
 .row { display: flex; align-items: center; gap: 8px; margin: 6px 0; justify-content: space-between; }
 .row select, .row input[type=text] { flex: 1; min-width: 0; }
@@ -151,12 +151,13 @@ body.gr-open #main { margin-right: min(46vw, 640px); }
 .climb-box { margin: 4px 0 6px; font-size: 13px; }
 
 /* compact sidebar: foldable sections and settings */
-section > h3 { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 6px; }
-section > h3::before { content: '\25BE'; font-size: 11px; color: #999; width: 10px; }
-section.collapsed > h3::before { content: '\25B8'; }
-section.collapsed > h3 { margin-bottom: 0; }
-section.collapsed > *:not(h3) { display: none !important; }
-section { padding: 6px 0 8px; }
+/* (scoped to the sidebar: the profile panel is a <section> with its own 'collapsed' state) */
+#sidebar section > h3 { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 6px; }
+#sidebar section > h3::before { content: '\25BE'; font-size: 11px; color: #999; width: 10px; }
+#sidebar section.collapsed > h3::before { content: '\25B8'; }
+#sidebar section.collapsed > h3 { margin-bottom: 0; }
+#sidebar section.collapsed > *:not(h3) { display: none !important; }
+#sidebar section { padding: 6px 0 8px; }
 details.fold { margin: 4px 0; }
 details.fold > summary { cursor: pointer; font-size: 13px; color: #333; list-style: none; display: flex; align-items: center; gap: 6px; }
 details.fold > summary::-webkit-details-marker { display: none; }
@@ -217,3 +218,7 @@ details.help p { margin-top: 2px; }
 .pos-bar { display: inline-block; width: 40px; height: 8px; margin: 0 3px 0 6px; vertical-align: middle;
   background: linear-gradient(90deg, rgb(253,231,37), rgb(94,201,98), rgb(33,145,140), rgb(59,82,139), rgb(68,1,84)); }
 .pp-chip select { font-size: 12px; padding: 0 2px; }
+
+/* the profile panel is a <section> too, but none of the sidebar spacing applies to it */
+#profile-panel { padding: 0; }
+#profile-panel.collapsed { height: auto; min-height: 30px; }
