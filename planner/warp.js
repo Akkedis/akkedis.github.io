@@ -1,0 +1,262 @@
+/* Image-to-map transformations for scanned or photographed maps, and a Leaflet layer that draws a warped image.
+
+   Methods (from image pixels u,v to Web Mercator metres):
+     similarity  - shift, scale, rotation (2+ points)
+     affine      - plus skew; a flat scan (3+ points)
+     projective  - perspective; a photo taken at an angle (4+ points)
+     tps         - thin-plate spline "rubber sheet"; warped or folded paper (6+ points), exact at every point
+   Each fit is checked by leaving one point out at a time and predicting it ("check error"), so methods that
+   always pass through the points (like the rubber sheet) can still be compared fairly.
+   The layer cuts the image into a mesh of small triangles and draws each with its own affine transform. */
+(function () {
+  'use strict';
+  var CRS = L.CRS.EPSG3857;
+  var METHODS = {
+    similarity: { label: 'Shift, scale and rotate', min: 2, rank: 0 },
+    affine: { label: 'Flat scan (affine)', min: 3, rank: 1 },
+    projective: { label: 'Photo at an angle (perspective)', min: 4, rank: 2 },
+    tps: { label: 'Warped paper (rubber sheet)', min: 6, rank: 3 }
+  };
+
+  // ---------------------------------------------------------------- linear algebra
+  /** Solve A x = b (A is n x n, arrays of rows) by Gaussian elimination with partial pivoting. */
+  function solve(A, b) {
+    var n = b.length, M = A.map(function (row, i) { return row.slice().concat([b[i]]); });
+    for (var c = 0; c < n; c++) {
+      var p = c;
+      for (var r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+      if (Math.abs(M[p][c]) < 1e-12) return null;
+      var t = M[c]; M[c] = M[p]; M[p] = t;
+      for (r = c + 1; r < n; r++) {
+        var f = M[r][c] / M[c][c];
+        if (f) for (var k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+      }
+    }
+    var x = new Array(n);
+    for (var i = n - 1; i >= 0; i--) {
+      var s = M[i][n];
+      for (var j = i + 1; j < n; j++) s -= M[i][j] * x[j];
+      x[i] = s / M[i][i];
+    }
+    return x;
+  }
+  /** Least squares: minimise |A x - b| through the normal equations. */
+  function lsq(A, b) {
+    var m = A[0].length, N = [], v = [];
+    for (var i = 0; i < m; i++) {
+      N.push(new Array(m).fill(0)); v.push(0);
+      for (var r = 0; r < A.length; r++) {
+        v[i] += A[r][i] * b[r];
+        for (var j = 0; j < m; j++) N[i][j] += A[r][i] * A[r][j];
+      }
+    }
+    return solve(N, v);
+  }
+
+  // ---------------------------------------------------------------- normalisation (keeps the maths well conditioned)
+  function normaliser(xs, ys) {
+    var n = xs.length, mx = 0, my = 0, s = 0;
+    for (var i = 0; i < n; i++) { mx += xs[i] / n; my += ys[i] / n; }
+    for (i = 0; i < n; i++) s += ((xs[i] - mx) * (xs[i] - mx) + (ys[i] - my) * (ys[i] - my)) / n;
+    s = Math.sqrt(s) || 1;
+    return { f: function (x, y) { return [(x - mx) / s, (y - my) / s]; }, b: function (x, y) { return [x * s + mx, y * s + my]; } };
+  }
+
+  // ---------------------------------------------------------------- the fitters; each returns F(un, vn) -> [Xn, Yn] in normalised space, or null
+  function fitSimilarity(P) {
+    var sr = 0, si = 0, sw = 0;
+    P.forEach(function (p) { sr += p.X * p.u - p.Y * p.v; si += p.Y * p.u + p.X * p.v; sw += p.u * p.u + p.v * p.v; });
+    if (!sw) return null;
+    var ar = sr / sw, ai = si / sw;     // complex z = a * (u - i v): image y points down, map Y up
+    var mu = 0, mv = 0, mX = 0, mY = 0, n = P.length;
+    P.forEach(function (p) { mu += p.u / n; mv += p.v / n; mX += p.X / n; mY += p.Y / n; });
+    // refit around the centroid of this subset
+    sr = si = sw = 0;
+    P.forEach(function (p) { var u = p.u - mu, v = p.v - mv, X = p.X - mX, Y = p.Y - mY; sr += X * u - Y * v; si += Y * u + X * v; sw += u * u + v * v; });
+    if (!sw) return null;
+    ar = sr / sw; ai = si / sw;
+    return function (u, v) { u -= mu; v -= mv; return [ar * u + ai * v + mX, ai * u - ar * v + mY]; };
+  }
+  function fitAffine(P) {
+    if (P.length < 3) return null;
+    var A = P.map(function (p) { return [p.u, p.v, 1]; });
+    var cx = lsq(A, P.map(function (p) { return p.X; })), cy = lsq(A, P.map(function (p) { return p.Y; }));
+    if (!cx || !cy) return null;
+    return function (u, v) { return [cx[0] * u + cx[1] * v + cx[2], cy[0] * u + cy[1] * v + cy[2]]; };
+  }
+  function fitProjective(P, corners) {
+    if (P.length < 4) return null;
+    var A = [], b = [];
+    P.forEach(function (p) {
+      A.push([p.u, p.v, 1, 0, 0, 0, -p.u * p.X, -p.v * p.X]); b.push(p.X);
+      A.push([0, 0, 0, p.u, p.v, 1, -p.u * p.Y, -p.v * p.Y]); b.push(p.Y);
+    });
+    var h = lsq(A, b);
+    if (!h) return null;
+    // the horizon (denominator 0) must not cross the image
+    var dens = corners.map(function (c) { return h[6] * c[0] + h[7] * c[1] + 1; });
+    if (dens.some(function (d) { return d <= 0.05; })) return null;
+    return function (u, v) {
+      var w = h[6] * u + h[7] * v + 1;
+      return [(h[0] * u + h[1] * v + h[2]) / w, (h[3] * u + h[4] * v + h[5]) / w];
+    };
+  }
+  function fitTps(P) {
+    var n = P.length;
+    if (n < 3) return null;
+    function U(r2) { return r2 > 0 ? r2 * Math.log(r2) / 2 : 0; }   // r^2 log r, written with r^2
+    var M = [], bx = [], by = [];
+    for (var i = 0; i < n; i++) {
+      var row = [];
+      for (var j = 0; j < n; j++) {
+        var du = P[i].u - P[j].u, dv = P[i].v - P[j].v;
+        row.push(U(du * du + dv * dv) + (i === j ? 1e-9 : 0));
+      }
+      row.push(1, P[i].u, P[i].v);
+      M.push(row); bx.push(P[i].X); by.push(P[i].Y);
+    }
+    [function (p) { return 1; }, function (p) { return p.u; }, function (p) { return p.v; }].forEach(function (g) {
+      M.push(P.map(g).concat([0, 0, 0])); bx.push(0); by.push(0);
+    });
+    var wx = solve(M, bx), wy = solve(M, by);
+    if (!wx || !wy) return null;
+    return function (u, v) {
+      var X = wx[n] + wx[n + 1] * u + wx[n + 2] * v, Y = wy[n] + wy[n + 1] * u + wy[n + 2] * v;
+      for (var k = 0; k < n; k++) {
+        var du = u - P[k].u, dv = v - P[k].v, q = U(du * du + dv * dv);
+        X += wx[k] * q; Y += wy[k] * q;
+      }
+      return [X, Y];
+    };
+  }
+  var FITTERS = { similarity: fitSimilarity, affine: fitAffine, projective: fitProjective, tps: fitTps };
+
+  // ---------------------------------------------------------------- fit with checking
+  /**
+   * fit(gcps, method, w, h) -> { kind, label, auto, T(u,v)->LatLng, errs[], rms, options[] } or null
+   * gcps: [{u, v, lat, lng}]; method: 'auto' or a key of METHODS.
+   */
+  function fit(gcps, method, w, h) {
+    var n = gcps.length;
+    if (n < 2) return null;
+    var merc = gcps.map(function (g) { return CRS.project(L.latLng(g.lat, g.lng)); });
+    var ni = normaliser(gcps.map(function (g) { return g.u; }), gcps.map(function (g) { return g.v; }));
+    var nm = normaliser(merc.map(function (p) { return p.x; }), merc.map(function (p) { return p.y; }));
+    var P = gcps.map(function (g, i) { var a = ni.f(g.u, g.v), b = nm.f(merc[i].x, merc[i].y); return { u: a[0], v: a[1], X: b[0], Y: b[1] }; });
+    var corners = [[0, 0], [w, 0], [0, h], [w, h], [w / 2, h / 2]].map(function (c) { return ni.f(c[0], c[1]); });
+    var cosl = gcps.map(function (g) { return Math.cos(g.lat * Math.PI / 180); });
+    function groundErr(i, Fn) {
+      var pr = nm.b.apply(null, Fn(P[i].u, P[i].v)), dx = pr[0] - merc[i].x, dy = pr[1] - merc[i].y;
+      return Math.sqrt(dx * dx + dy * dy) * cosl[i];
+    }
+    function evaluate(kind) {
+      var fitter = FITTERS[kind], F = fitter(P, corners);
+      if (!F) return null;
+      var r = { kind: kind, F: F, errs: null, rms: null, resid: gcps.map(function (_, i) { return groundErr(i, F); }) };
+      // leave-one-out check: needs at least one point more than the method's minimum
+      if (n > METHODS[kind].min) {
+        var errs = [];
+        for (var i = 0; i < n; i++) {
+          var sub = P.slice(0, i).concat(P.slice(i + 1)), Fi = fitter(sub, corners);
+          errs.push(Fi ? groundErr(i, Fi) : Infinity);
+        }
+        r.errs = errs;
+        r.rms = Math.sqrt(errs.reduce(function (s, e) { return s + e * e; }, 0) / n);
+      }
+      return r;
+    }
+    var results = {};
+    Object.keys(METHODS).forEach(function (k) { if (n >= METHODS[k].min) results[k] = evaluate(k); });
+    var options = Object.keys(results).filter(function (k) { return results[k]; }).map(function (k) {
+      return { kind: k, label: METHODS[k].label, rms: results[k].rms };
+    });
+    var pick = null, auto = method === 'auto' || !method || !results[method];
+    if (!auto) pick = results[method];
+    else {
+      // the method that predicts left-out points best; a simpler one wins unless the other is clearly better
+      var scored = options.filter(function (o) { return isFinite(o.rms); });
+      if (scored.length) {
+        scored.sort(function (a, b) { return METHODS[a.kind].rank - METHODS[b.kind].rank; });
+        var best = scored[0];
+        scored.forEach(function (o) { if (o.rms < best.rms * 0.85) best = o; });
+        pick = results[best.kind];
+      } else pick = results.affine || results.similarity;   // too few points to check
+    }
+    if (!pick) return null;
+    var F = pick.F;
+    return {
+      kind: pick.kind, label: METHODS[pick.kind].label, auto: auto, requested: method || 'auto',
+      errs: pick.errs, rms: pick.rms, resid: pick.resid, options: options,
+      T: function (u, v) { var a = ni.f(u, v), b = nm.b.apply(null, F(a[0], a[1])); return CRS.unproject(L.point(b[0], b[1])); }
+    };
+  }
+
+  // ---------------------------------------------------------------- the warped image layer
+  var MeshLayer = L.GridLayer.extend({
+    options: { tileSize: 256, pane: 'georefPane', maxZoom: 22, updateWhenIdle: false, keepBuffer: 1 },
+    initialize: function (image, w, h, options) {
+      L.setOptions(this, options);
+      this._img = image; this._w = w; this._h = h; this._mesh = null;
+    },
+    setFit: function (f) {
+      var N = f.kind === 'tps' ? 40 : f.kind === 'projective' ? 20 : 2;
+      var nx = N, ny = Math.max(2, Math.round(N * this._h / this._w)) || N, pts = [], bounds = L.latLngBounds([]);
+      for (var j = 0; j <= ny; j++) for (var i = 0; i <= nx; i++) {
+        var u = this._w * i / nx, v = this._h * j / ny, ll = f.T(u, v), p0 = CRS.latLngToPoint(ll, 0);
+        pts.push({ u: u, v: v, x: p0.x, y: p0.y }); bounds.extend(ll);
+      }
+      this._mesh = { nx: nx, ny: ny, pts: pts };
+      this.options.bounds = bounds.pad(0.02);
+      if (this._map) this.redraw();
+      return this;
+    },
+    createTile: function (coords, done) {
+      var tile = document.createElement('canvas'), ts = this.getTileSize();
+      tile.width = ts.x; tile.height = ts.y;
+      var self = this;
+      Promise.resolve(this._img).then(function (img) {
+        if (img && self._mesh) self._drawTile(tile.getContext('2d'), img, coords, ts);
+        done(null, tile);
+      }, function (e) { done(e, tile); });
+      return tile;
+    },
+    _drawTile: function (g, img, coords, ts) {
+      var m = this._mesh, sc = Math.pow(2, coords.z), ox = coords.x * ts.x, oy = coords.y * ts.y;
+      var P = m.pts.map(function (p) { return { u: p.u, v: p.v, x: p.x * sc - ox, y: p.y * sc - oy }; });
+      g.imageSmoothingQuality = 'high';
+      for (var j = 0; j < m.ny; j++) for (var i = 0; i < m.nx; i++) {
+        var a = P[j * (m.nx + 1) + i], b = P[j * (m.nx + 1) + i + 1], c = P[(j + 1) * (m.nx + 1) + i + 1], d = P[(j + 1) * (m.nx + 1) + i];
+        var minx = Math.min(a.x, b.x, c.x, d.x), maxx = Math.max(a.x, b.x, c.x, d.x), miny = Math.min(a.y, b.y, c.y, d.y), maxy = Math.max(a.y, b.y, c.y, d.y);
+        if (maxx < 0 || maxy < 0 || minx > ts.x || miny > ts.y) continue;
+        drawTriangle(g, img, a, b, c); drawTriangle(g, img, a, c, d);
+      }
+    }
+  });
+  /** Draw the part of img inside source triangle (s0,s1,s2) onto destination triangle (same points, x/y). */
+  function drawTriangle(g, img, p0, p1, p2) {
+    var det = (p1.u - p0.u) * (p2.v - p0.v) - (p2.u - p0.u) * (p1.v - p0.v);
+    if (!det) return;
+    // affine from (u,v) to (x,y)
+    var a = ((p1.x - p0.x) * (p2.v - p0.v) - (p2.x - p0.x) * (p1.v - p0.v)) / det;
+    var c = ((p2.x - p0.x) * (p1.u - p0.u) - (p1.x - p0.x) * (p2.u - p0.u)) / det;
+    var b = ((p1.y - p0.y) * (p2.v - p0.v) - (p2.y - p0.y) * (p1.v - p0.v)) / det;
+    var d = ((p2.y - p0.y) * (p1.u - p0.u) - (p1.y - p0.y) * (p2.u - p0.u)) / det;
+    var e = p0.x - a * p0.u - c * p0.v, f = p0.y - b * p0.u - d * p0.v;
+    // clip to the triangle, grown by about half a pixel so neighbouring triangles leave no hairline gaps
+    var cx = (p0.x + p1.x + p2.x) / 3, cy = (p0.y + p1.y + p2.y) / 3;
+    g.save();
+    g.beginPath();
+    [p0, p1, p2].forEach(function (p, k) {
+      var dx = p.x - cx, dy = p.y - cy, l = Math.sqrt(dx * dx + dy * dy) || 1, x = p.x + dx / l * 0.7, y = p.y + dy / l * 0.7;
+      if (k) g.lineTo(x, y); else g.moveTo(x, y);
+    });
+    g.closePath(); g.clip();
+    g.setTransform(a, b, c, d, e, f);
+    var su = Math.max(0, Math.floor(Math.min(p0.u, p1.u, p2.u)) - 1), sv = Math.max(0, Math.floor(Math.min(p0.v, p1.v, p2.v)) - 1);
+    var eu = Math.min(img.width, Math.ceil(Math.max(p0.u, p1.u, p2.u)) + 1), ev = Math.min(img.height, Math.ceil(Math.max(p0.v, p1.v, p2.v)) + 1);
+    if (eu > su && ev > sv) g.drawImage(img, su, sv, eu - su, ev - sv, su, sv, eu - su, ev - sv);
+    g.restore();
+  }
+
+  window.Warp = { fit: fit, MeshLayer: MeshLayer, METHODS: METHODS };
+})();

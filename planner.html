@@ -8,7 +8,6 @@
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
   <link rel="stylesheet" href="planner/planner.css">
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet-imageoverlay-rotated@0.2.1/Leaflet.ImageOverlay.Rotated.js"></script>
   <script src="https://unpkg.com/@tmcw/togeojson@5.8.1/dist/togeojson.umd.js"></script>
 </head>
 <body>
@@ -159,6 +158,15 @@
       <button id="gr-coord-go">Set</button>
     </div>
     <table id="gr-table"><thead><tr><th>#</th><th>Map position</th><th>Error</th><th></th></tr></thead><tbody></tbody></table>
+    <label class="row">Correction
+      <select id="gr-method">
+        <option value="auto">Auto (best check error)</option>
+        <option value="similarity">Shift, scale and rotate (2+ points)</option>
+        <option value="affine">Flat scan (3+ points)</option>
+        <option value="projective">Photo at an angle (4+ points)</option>
+        <option value="tps">Warped paper: rubber sheet (6+ points)</option>
+      </select>
+    </label>
     <p id="gr-rms" class="hint"></p>
     <label class="row">Opacity <input id="gr-opacity" type="range" min="0" max="1" step="0.05" value="0.7"></label>
   </div>
@@ -166,6 +174,7 @@
 
 <script src="planner/planner.js"></script>
 <script src="planner/raster.js"></script>
+<script src="planner/warp.js"></script>
 <script src="planner/georef.js"></script>
 </body>
 </html>

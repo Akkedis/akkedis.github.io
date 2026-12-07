@@ -24,48 +24,13 @@
   }
   function save(rec) {
     var clean = { id: rec.id, name: rec.name, kind: rec.kind || 'image', blob: rec.blob, side: rec.side || null, w: rec.w, h: rec.h,
-                  gcps: rec.gcps || [], opacity: rec.opacity, visible: rec.visible };
+                  gcps: rec.gcps || [], opacity: rec.opacity, visible: rec.visible, method: rec.method || 'auto' };
     return tx('readwrite', function (st) { st.put(clean); }).catch(function (e) { P.toast('Could not save map: ' + e.message, 6000); });
   }
 
   var maps = [];   // records + runtime fields (url, overlay)
 
-  // ---------------- transform ----------------
-  /** Least-squares fit from image pixels (u,v) to Web Mercator metres (X,Y).
-      2 points: similarity (shift, scale, rotation). 3+ points: affine. */
-  function fit(gcps) {
-    var n = gcps.length; if (n < 2) return null;
-    var P2 = gcps.map(function (g) { var p = CRS.project(L.latLng(g.lat, g.lng)); return { u: g.u, v: g.v, X: p.x, Y: p.y }; });
-    var mu = 0, mv = 0, mX = 0, mY = 0;
-    P2.forEach(function (p) { mu += p.u / n; mv += p.v / n; mX += p.X / n; mY += p.Y / n; });
-    var c = P2.map(function (p) { return { u: p.u - mu, v: p.v - mv, X: p.X - mX, Y: p.Y - mY }; });
-    var A, B, D, E;
-    if (n === 2) {
-      // complex fit z = a * w, with w = u - i v (image y points down)
-      var sr = 0, si = 0, sw = 0;
-      c.forEach(function (p) { sr += p.X * p.u - p.Y * p.v; si += p.Y * p.u + p.X * p.v; sw += p.u * p.u + p.v * p.v; });
-      if (!sw) return null;
-      var ar = sr / sw, ai = si / sw;
-      A = ar; B = ai; D = ai; E = -ar;
-    } else {
-      var suu = 0, suv = 0, svv = 0, suX = 0, svX = 0, suY = 0, svY = 0;
-      c.forEach(function (p) { suu += p.u * p.u; suv += p.u * p.v; svv += p.v * p.v; suX += p.u * p.X; svX += p.v * p.X; suY += p.u * p.Y; svY += p.v * p.Y; });
-      var det = suu * svv - suv * suv;
-      if (Math.abs(det) < 1e-9 * (suu * svv || 1)) return null;   // points in a line
-      A = (suX * svv - svX * suv) / det; B = (svX * suu - suX * suv) / det;
-      D = (suY * svv - svY * suv) / det; E = (svY * suu - suY * suv) / det;
-    }
-    var C = mX - A * mu - B * mv, F = mY - D * mu - E * mv;
-    var T = function (u, v) { return CRS.unproject(L.point(A * u + B * v + C, D * u + E * v + F)); };
-    // residuals in ground metres (Mercator metres x cos(lat))
-    var errs = P2.map(function (p, i) {
-      var dx = A * p.u + B * p.v + C - p.X, dy = D * p.u + E * p.v + F - p.Y;
-      return Math.sqrt(dx * dx + dy * dy) * Math.cos(gcps[i].lat * Math.PI / 180);
-    });
-    var rms = Math.sqrt(errs.reduce(function (s, e) { return s + e * e; }, 0) / n);
-    return { T: T, errs: errs, rms: rms, kind: n === 2 ? 'similarity' : 'affine' };
-  }
-
+  // ---------------- transform: see warp.js ----------------
   function updateOverlay(rec) {
     if (rec.kind === 'raster') {
       if (!rec.layer) return;
@@ -74,13 +39,12 @@
       if (!rec.visible && map.hasLayer(rec.layer)) map.removeLayer(rec.layer);
       return;
     }
-    var f = fit(rec.gcps);
+    var f = Warp.fit(rec.gcps, rec.method || 'auto', rec.w, rec.h);
     rec.fit = f;
     if (!f) { if (rec.overlay) { map.removeLayer(rec.overlay); rec.overlay = null; } return; }
-    var tl = f.T(0, 0), tr = f.T(rec.w, 0), bl = f.T(0, rec.h);
-    if (!rec.overlay) {
-      rec.overlay = L.imageOverlay.rotated(rec.url, tl, tr, bl, { opacity: rec.opacity, interactive: false, pane: 'georefPane' });
-    } else rec.overlay.reposition(tl, tr, bl);
+    if (!rec.bmp) rec.bmp = createImageBitmap(rec.blob).catch(function () { P.toast('This image is too large for the browser to warp.', 6000); return null; });
+    if (!rec.overlay) rec.overlay = new Warp.MeshLayer(rec.bmp, rec.w, rec.h, { opacity: rec.opacity });
+    rec.overlay.setFit(f);
     if (rec.visible && !map.hasLayer(rec.overlay)) rec.overlay.addTo(map);
     if (!rec.visible && map.hasLayer(rec.overlay)) map.removeLayer(rec.overlay);
   }
@@ -285,6 +249,7 @@
     renderList();
   }
   $('gr-close').onclick = closeEditor;
+  $('gr-method').onchange = function () { if (!editing) return; editing.method = this.value; refresh(); };
   $('gr-opacity').oninput = function () {
     if (!editing) return;
     editing.opacity = +this.value; if (editing.overlay) editing.overlay.setOpacity(editing.opacity);
@@ -295,8 +260,9 @@
     if (pending) s = 'Point ' + (n + 1) + ': now click the same spot on the main map, or type its coordinates below.';
     else if (n === 0) s = 'Click a recognisable spot on the scan (a grid intersection, trig beacon, peak or road junction). Zoom with the mouse wheel.';
     else if (n === 1) s = 'Add a second point far from the first.';
-    else if (n === 2) s = 'Two points give a rough fit (shift, scale, rotation). Add a third or more, spread across the sheet, for a better fit.';
-    else s = 'Fitted from ' + n + ' points. Drag any numbered marker (either side) to adjust it. Points with a large error are probably mis-clicked.';
+    else if (n === 2) s = 'Two points give a rough fit (shift, scale, rotation). Add more, spread across the whole sheet (corners and middle).';
+    else if (n < 6) s = 'Fitted from ' + n + ' points. Add points near all four corners and the middle; 6 or more allow perspective and warped-paper corrections.';
+    else s = 'Fitted from ' + n + ' points. Drag any numbered marker (either side) to adjust it. A point marked red is probably mis-clicked. For warped paper, add points wherever the map still looks off.';
     $('gr-step').textContent = s;
   }
   function addGcp(lat, lng) {
@@ -331,19 +297,44 @@
   }
   function renderTable() {
     var tb = $('gr-table').querySelector('tbody'); tb.innerHTML = '';
-    var f = editing.fit, worst = -1;
-    if (f && editing.gcps.length > 3) { var mx = 0; f.errs.forEach(function (e, i) { if (e > mx) { mx = e; worst = i; } }); if (mx < 2 * f.rms) worst = -1; }
+    var f = editing.fit, errs = f && f.errs, worst = -1;
+    if (errs && editing.gcps.length > 4) {
+      var mx = 0, med = errs.slice().sort(function (a, b) { return a - b; })[Math.floor(errs.length / 2)];
+      errs.forEach(function (e, i) { if (e > mx) { mx = e; worst = i; } });
+      if (mx < Math.max(3 * med, 10)) worst = -1;      // only flag a point that is clearly off compared with the rest
+    }
     editing.gcps.forEach(function (g, i) {
       var tr = document.createElement('tr');
-      if (i === worst) tr.className = 'bad';
+      if (i === worst) { tr.className = 'bad'; tr.title = 'Much larger than the others: probably mis-clicked'; }
+      var e = errs ? errs[i] : null;
       tr.innerHTML = '<td>' + (i + 1) + '</td><td>' + g.lat.toFixed(5) + ', ' + g.lng.toFixed(5) + '</td><td>' +
-        (f && editing.gcps.length > 2 ? Math.round(f.errs[i]) + ' m' : '&ndash;') + '</td><td><button title="Delete">&#x2715;</button></td>';
+        (e === null ? '&ndash;' : isFinite(e) ? Math.round(e) + ' m' : '?') + '</td><td><button title="Delete">&#x2715;</button></td>';
       tr.querySelector('button').onclick = function () { editing.gcps.splice(i, 1); refresh(); };
       tr.ondblclick = function () { map.panTo([g.lat, g.lng]); imgMap.panTo(uvToLL(g.u, g.v)); };
       tb.appendChild(tr);
     });
-    $('gr-rms').textContent = f ? (f.kind === 'affine' && editing.gcps.length > 3 ? 'RMS error ' + f.rms.toFixed(1) + ' m (' + f.kind + ' fit). ' : f.kind + ' fit. ') + 'Double-click a row to show that point.' : '';
+    var txt = '';
+    if (f) {
+      txt = (f.auto ? 'Auto: ' : '') + f.label + '. ';
+      if (f.rms !== null && isFinite(f.rms)) txt += 'Check error ' + f.rms.toFixed(1) + ' m (how far each point would be off if you had not clicked it). ';
+      else txt += 'Add more points to get a check error. ';
+      var others = f.options.filter(function (o) { return o.kind !== f.kind && o.rms !== null && isFinite(o.rms); })
+        .map(function (o) { return o.label.replace(/ \(.*\)/, '') + ' ' + o.rms.toFixed(1) + ' m'; });
+      if (others.length) txt += 'Others: ' + others.join(', ') + '. ';
+      txt += 'Double-click a row to show that point.';
+    }
+    $('gr-rms').textContent = txt;
+    // method picker shows what each method needs
+    var sel = $('gr-method');
+    if (sel) {
+      sel.value = editing.method || 'auto';
+      Array.prototype.forEach.call(sel.options, function (o) {
+        var m = Warp.METHODS[o.value];
+        o.disabled = !!(m && editing.gcps.length < m.min);
+      });
+    }
   }
+
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && editing && pending) { pending = null; renderMarkers(); step(); }
   });
