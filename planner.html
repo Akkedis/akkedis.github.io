@@ -45,10 +45,10 @@
         <button id="clear" title="Clear the plan">&#x2715; Clear</button>
       </div>
       <div class="btns">
-        <label class="btn" title="Open a GPX, KML or GeoJSON file">&#x1F4C2; Import<input id="import" type="file" accept=".gpx,.kml,.geojson,.json" hidden></label>
+        <label class="btn" title="Add GPX, KML or GeoJSON files as lines (or drag them onto the map)">&#x1F4C2; Import<input id="import" type="file" accept=".gpx,.kml,.geojson,.json" multiple hidden></label>
         <button id="export" title="Download the plan as GPX">&#x1F4BE; Export GPX</button>
       </div>
-      <label class="row">Name <input id="plan-name" type="text" placeholder="My route"></label>
+      <label class="row" title="Name of the line being edited">Name <input id="plan-name" type="text" placeholder="My route"></label>
       <label class="row" style="justify-content:flex-start" title="Inside the City of Cape Town, refine heights with the City's 2025 LiDAR terrain model (2 m, ground only). About 2 points per second the first time; cached afterwards.">
         <input id="use-lidar" type="checkbox" checked> Use Cape Town LiDAR heights where available</label>
 
@@ -56,9 +56,15 @@
       <p id="hint" class="hint"></p>
     </section>
 
-    <section id="ref-section" hidden>
-      <h3>Reference tracks</h3>
-      <ul id="ref-list" class="list"></ul>
+    <section id="lines-section">
+      <h3>Lines</h3>
+      <p class="hint" style="margin-top:0">Your routes and tracks, like layers: tick the ones to show, and click <b>Edit</b> on the one to work on.</p>
+      <div class="btns">
+        <button id="line-new" title="Start a new, empty line">&#x2795; New line</button>
+        <button id="lines-import" title="Add GPX, KML or GeoJSON files as lines (or drag them onto the map)">&#x1F4C2; Add files</button>
+      </div>
+      <ul id="lines-list" class="list"></ul>
+      <label class="row" title="Line width of the lines that are not being edited">Line width <input id="line-width" type="range" min="1" max="8" step="1" value="3"></label>
     </section>
 
     <section>
@@ -119,6 +125,7 @@
       <div class="pp-head">
         <button id="pp-toggle" class="icon-btn" title="Show / hide the elevation profile">&#x25B4;</button>
         <span id="pp-title">Elevation profile</span>
+        <span id="pp-lines"></span>
         <span id="pp-sel"></span>
         <span class="legend">
           <i style="background:#7cb342"></i>&lt;5%

@@ -14,7 +14,10 @@
     saved.name = $('plan-name').value;
     saved.profile = $('profile').value;
     saved.view = { c: map.getCenter(), z: map.getZoom() };
-    saved.refs = refs.map(function (r) { return { name: r.name, pts: r.pts }; });
+    saved.activeId = activeId;
+    delete saved.refs;   // moved to the Lines store
+    var al = activeLine();
+    if (al) { al.pts = pts; al.name = $('plan-name').value || al.name; scheduleLinesSave(); }
     try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch (e) { /* storage full */ }
   }
 
@@ -499,7 +502,7 @@
   $('profile').onchange = persist;
   $('allow-private').checked = !!saved.allowPrivate;
   $('allow-private').onchange = function () { saved.allowPrivate = this.checked; persist(); };
-  $('plan-name').onchange = persist;
+  $('plan-name').onchange = function () { persist(); renderLines(); };
 
   function snapshot() {
     undoStack.push(JSON.stringify(pts));
@@ -1012,6 +1015,7 @@
       '<div><span>Steepest (over 100 m)</span><b>' + Math.round(steep) + '%</b></div>' +
       '<div><span>Points</span><b>' + pts.length + '</b></div>' +
       '<div style="grid-column:1/3"><span>Elevation source</span><b style="font-size:13px">' + prof.source + (prof.progress ? ' &middot; ' + prof.progress : '') + '</b></div>';
+    if (typeof renderLines === 'function' && linesLoaded) { var stEl = document.querySelector('#lines-list li.active .stats'); if (stEl) stEl.textContent = lineStatsText(activeLine()); }
     $('pp-title').textContent = fmtKm(s.len) + '  ↑' + Math.round(s.up) + ' m  ↓' + Math.round(s.down) + ' m' + (prof.progress ? '  · ' + prof.progress : '');
     setHint();
   }
@@ -1032,14 +1036,21 @@
     var W = chartEl.clientWidth, H = chartEl.clientHeight;
     chartEl.innerHTML = '';
     cg = null;
-    if (!prof || !W || !H) {
+    var extra = profileOverlays();
+    renderOverlayLegend(extra);
+    if ((!prof && !extra.length) || !W || !H) {
       if (W && H) chartEl.innerHTML = '<p class="hint" style="padding:8px">Draw or route a line to see its elevation profile.</p>';
       return;
     }
     var m = { l: 44, r: 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
-    var d = prof.d, e = prof.e, n = d.length, total = d[n - 1] || 1;
+    var d = prof ? prof.d : [], e = prof ? prof.e : [], n = d.length, total = n ? d[n - 1] : 0;
     var lo = Infinity, hi = -Infinity;
     for (var i = 0; i < n; i++) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
+    extra.forEach(function (o) {
+      total = Math.max(total, o.d[o.d.length - 1]);
+      for (var q = 0; q < o.e.length; q++) { if (o.e[q] < lo) lo = o.e[q]; if (o.e[q] > hi) hi = o.e[q]; }
+    });
+    total = total || 1;
     var pad = Math.max(10, (hi - lo) * 0.08); lo = Math.floor((lo - pad) / 10) * 10; hi = Math.ceil((hi + pad) / 10) * 10;
     var X = function (v) { return m.l + v / total * w; }, Y = function (v) { return m.t + h - (v - lo) / (hi - lo) * h; };
     var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '">';
@@ -1060,7 +1071,13 @@
     }
     var path = '';
     for (var j = 0; j < n; j++) path += (j ? 'L' : 'M') + X(d[j]).toFixed(1) + ',' + Y(e[j]).toFixed(1);
-    s += '<path d="' + path + '" fill="none" stroke="#333" stroke-width="1.2"/>';
+    if (n) s += '<path d="' + path + '" fill="none" stroke="#333" stroke-width="1.2"/>';
+    // other lines ticked "Profile", drawn on the same distance axis
+    extra.forEach(function (o) {
+      var op = '', stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
+      for (var q = 0; q < o.d.length; q += stepI) op += (q ? 'L' : 'M') + X(o.d[q]).toFixed(1) + ',' + Y(o.e[q]).toFixed(1);
+      s += '<path d="' + op + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-opacity="0.9"/>';
+    });
     s += '<rect id="ch-sel" y="' + m.t + '" height="' + h + '" fill="#1565c0" fill-opacity="0.15" width="0"/>';
     s += '<line id="ch-x" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#1565c0" visibility="hidden"/>';
     s += '<circle id="ch-dot" r="4" fill="#1565c0" stroke="#fff" visibility="hidden"/>';
@@ -1068,11 +1085,12 @@
     s += '</svg><div class="tip" hidden></div>';
     chartEl.innerHTML = s;
     cg = { X: X, Y: Y, m: m, w: w, total: total };
+    if (!n) return;                       // only other lines shown: no cursor or selection
     if (sel) showSelection();
     var hit = chartEl.querySelector('#ch-hit'), dragFrom = null;
     function idxAt(evt) {
       var r = chartEl.getBoundingClientRect(), x = evt.clientX - r.left;
-      var dv = Math.max(0, Math.min(total, (x - m.l) / w * total));
+      var dv = Math.max(0, Math.min(d[n - 1], (x - m.l) / w * total));
       return Math.min(n - 1, Math.max(0, lowerBound(d, dv)));
     }
     hit.addEventListener('mousemove', function (evt) {
@@ -1303,51 +1321,11 @@
   // ======================================================================
   //  Import / export
   // ======================================================================
-  function linesFrom(geojson) {
-    var out = [];
-    (geojson.features || []).forEach(function (f) {
-      var g = f.geometry; if (!g) return;
-      var name = (f.properties && f.properties.name) || '';
-      if (g.type === 'LineString') out.push({ name: name, pts: g.coordinates.map(function (c) { return [c[1], c[0]]; }) });
-      else if (g.type === 'MultiLineString') {
-        var all = [];
-        g.coordinates.forEach(function (l) { l.forEach(function (c) { all.push([c[1], c[0]]); }); });
-        out.push({ name: name, pts: all });
-      }
-    });
-    return out.filter(function (l) { return l.pts.length > 1; });
-  }
-  $('import').onchange = function () {
-    var f = this.files[0]; this.value = '';
-    if (!f) return;
-    f.text().then(function (txt) {
-      var gj, ext = f.name.split('.').pop().toLowerCase();
-      if (ext === 'gpx' || ext === 'kml') {
-        var dom = new DOMParser().parseFromString(txt, 'text/xml');
-        gj = ext === 'gpx' ? toGeoJSON.gpx(dom) : toGeoJSON.kml(dom);
-      } else gj = JSON.parse(txt);
-      if (gj.type === 'Feature') gj = { features: [gj] };
-      var ls = linesFrom(gj);
-      if (!ls.length) { toast('No lines found in ' + f.name); return; }
-      ls.forEach(function (l, i) { if (!l.name) l.name = f.name + (ls.length > 1 ? ' #' + (i + 1) : ''); });
-      var choice = pts.length >= 2
-        ? prompt('Import "' + f.name + '" (' + ls.length + ' line' + (ls.length > 1 ? 's' : '') + ') as:\n1 = replace the plan\n2 = add to the end of the plan\n3 = show as reference track(s) only', '1')
-        : '1';
-      if (choice === null) return;
-      if (choice.trim() === '3') { ls.forEach(addRef); fitTo(ls[0].pts); persist(); return; }
-      snapshot();
-      var merged = [];
-      ls.forEach(function (l) { merged = merged.concat(l.pts); });
-      pts = choice.trim() === '2' ? pts.concat(merged) : merged;
-      if (choice.trim() !== '2' && !$('plan-name').value) $('plan-name').value = ls[0].name.replace(/\.(gpx|kml|geojson|json)$/i, '');
-      changed(); fitTo(pts);
-    }).catch(function (err) { toast('Could not read ' + f.name + ': ' + err.message, 6000); });
-  };
   function fitTo(p) { if (p.length) map.fitBounds(L.latLngBounds(p), { padding: [30, 30] }); }
 
-  /** Height at distance d along the plan: from the profile (LiDAR-refined where available), else the DEM. */
+  /** Height at distance d along the active line: from the profile (LiDAR-refined where available), else the DEM. */
   function profileElevationAt(d, p) {
-    if (prof && prof.d.length && Math.abs(prof.d[prof.d.length - 1] - totalLength()) < 1) {
+    if (prof && prof.d.length && Math.abs(prof.d[prof.d.length - 1] - totalLength(pts)) < 1) {
       var j = lowerBound(prof.d, d);
       if (j <= 0) return prof.e[0];
       if (j >= prof.d.length) return prof.e[prof.e.length - 1];
@@ -1356,56 +1334,323 @@
     }
     return elevSync(p[0], p[1]);
   }
-  function totalLength() { var t = 0; for (var i = 1; i < pts.length; i++) t += dist(pts[i - 1], pts[i]); return t; }
-  $('export').onclick = function () {
-    if (pts.length < 2) { toast('Nothing to export yet.'); return; }
-    loadDem(pts).then(function () {
-      var name = $('plan-name').value || 'Route';
+  function totalLength(t) { var s2 = 0; for (var i = 1; i < t.length; i++) s2 += dist(t[i - 1], t[i]); return s2; }
+  function download(name, text, type) {
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: type }));
+    a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+  function exportLine(ln) {
+    var isActive = ln.id === activeId, track = isActive ? pts : ln.pts;
+    if (track.length < 2) { toast('Nothing to export yet.'); return; }
+    loadDem(track).then(function () {
+      var name = (isActive ? $('plan-name').value : ln.name) || 'Route';
       var x = '<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="akkedis.github.io planner" xmlns="http://www.topografix.com/GPX/1/1">\n' +
         '<metadata><name>' + escapeXml(name) + '</name><time>' + new Date().toISOString() + '</time></metadata>\n<trk><name>' + escapeXml(name) + '</name><trkseg>\n';
-      var cum = 0;
-      pts.forEach(function (p, i) {
-        if (i) cum += dist(pts[i - 1], p);
-        var e = profileElevationAt(cum, p);
-        x += '<trkpt lat="' + p[0].toFixed(7) + '" lon="' + p[1].toFixed(7) + '">' + (isNaN(e) ? '' : '<ele>' + e.toFixed(1) + '</ele>') + '</trkpt>\n';
+      var cum = 0, times = ln.times && ln.times.length === track.length ? ln.times : null;
+      track.forEach(function (p, i) {
+        if (i) cum += dist(track[i - 1], p);
+        var e = isActive ? profileElevationAt(cum, p) : elevSync(p[0], p[1]);
+        x += '<trkpt lat="' + p[0].toFixed(7) + '" lon="' + p[1].toFixed(7) + '">' + (isNaN(e) ? '' : '<ele>' + e.toFixed(1) + '</ele>') +
+          (times && times[i] ? '<time>' + new Date(times[i]).toISOString() + '</time>' : '') + '</trkpt>\n';
       });
       x += '</trkseg></trk>\n</gpx>\n';
-      var a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([x], { type: 'application/gpx+xml' }));
-      a.download = name.replace(/[^\w\- .]+/g, '_') + '.gpx';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+      download(name.replace(/[^\w\- .]+/g, '_') + '.gpx', x, 'application/gpx+xml');
     });
+  }
+  $('export').onclick = function () { var al = activeLine(); if (al) exportLine(al); };
+
+  // ======================================================================
+  //  Lines: several routes and tracks, like layers. One is edited at a time.
+  // ======================================================================
+  var LINE_COLORS = ['#1565c0', '#2e7d32', '#ef6c00', '#6a1b9a', '#00838f', '#c62828', '#5d4037', '#f9a825', '#0277bd', '#7cb342'];
+  var lines = [], activeId = saved.activeId || null, linesLoaded = false;
+  var otherWidth = saved.otherWidth || 3;
+  function lineById(id) { for (var i = 0; i < lines.length; i++) if (lines[i].id === id) return lines[i]; return null; }
+  function activeLine() { return lineById(activeId); }
+  function nextColor() {
+    var used = lines.map(function (l) { return l.color; });
+    for (var i = 0; i < LINE_COLORS.length; i++) if (used.indexOf(LINE_COLORS[i]) < 0) return LINE_COLORS[i];
+    return LINE_COLORS[lines.length % LINE_COLORS.length];
+  }
+  function makeLine(name, p, times) {
+    return { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: name || 'Route', pts: p || [], times: times || null,
+             color: nextColor(), visible: true, inProfile: false };
+  }
+
+  // ---- storage (IndexedDB: recorded tracks can be large) ----
+  var linesDb = new Promise(function (resolve, reject) {
+    var req = indexedDB.open('planner-lines', 1);
+    req.onupgradeneeded = function () { req.result.createObjectStore('lines', { keyPath: 'id' }); };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+  });
+  var linesSaveTimer;
+  function scheduleLinesSave() {
+    if (!linesLoaded) return;
+    clearTimeout(linesSaveTimer);
+    linesSaveTimer = setTimeout(function () {
+      linesDb.then(function (db) {
+        var t = db.transaction('lines', 'readwrite'), st = t.objectStore('lines');
+        st.clear();
+        lines.forEach(function (l, i) {
+          st.put({ id: l.id, name: l.name, pts: l.id === activeId ? pts : l.pts, times: l.times, color: l.color,
+                   visible: l.visible, inProfile: l.inProfile, order: i });
+        });
+      }).catch(function () { /* private mode: lines live for this visit only */ });
+    }, 400);
+  }
+
+  // ---- map display of the lines that are not being edited ----
+  function showLine(l) {
+    if (l.id === activeId || !l.visible || l.pts.length < 2) { if (l.layer) { map.removeLayer(l.layer); l.layer = null; } return; }
+    if (!l.layer) {
+      l.layer = L.polyline(l.pts, { color: l.color, weight: otherWidth, opacity: 0.9 });
+      l.layer.bindTooltip('', { sticky: true });
+      l.layer.on('click', function (e) {
+        if (mode !== 'off' || Planner.clickHandler) return;   // in Route/Straight mode the click extends the active line
+        L.DomEvent.stop(e);
+        var div = L.DomUtil.create('div', 'popup-actions');
+        div.innerHTML = '<div><b></b></div>'; div.querySelector('b').textContent = l.name;
+        var b = L.DomUtil.create('button', '', div); b.textContent = 'Edit this line';
+        b.onclick = function () { map.closePopup(); activate(l.id); };
+        L.popup().setLatLng(e.latlng).setContent(div).openOn(map);
+      });
+      l.layer.addTo(map);
+    }
+    l.layer.setLatLngs(l.pts);
+    l.layer.setStyle({ color: l.color, weight: otherWidth });
+    l.layer.setTooltipContent(escapeXml(l.name));
+  }
+  function showAllLines() { lines.forEach(showLine); }
+
+  // ---- switching which line is edited ----
+  function activate(id) {
+    var next = lineById(id);
+    if (!next || id === activeId) return;
+    var cur = activeLine();
+    if (cur) { cur.pts = pts; cur.name = $('plan-name').value || cur.name; cur.undo = undoStack; cur.redo = redoStack; }
+    activeId = id;
+    pts = next.pts.slice(); undoStack = next.undo || []; redoStack = next.redo || [];
+    $('plan-name').value = next.name;
+    showAllLines();
+    changed();
+    renderLines();
+    if (pts.length > 1 && !map.getBounds().intersects(L.latLngBounds(pts))) fitTo(pts);
+  }
+  function addLines(newOnes, makeActiveIfEmpty) {
+    newOnes.forEach(function (nl) {
+      var al = activeLine();
+      if (makeActiveIfEmpty && al && pts.length < 2) {   // the line being edited is empty: put it there
+        al.name = nl.name; al.times = nl.times; pts = nl.pts.slice(); undoStack = []; redoStack = [];
+        $('plan-name').value = nl.name; changed();
+        makeActiveIfEmpty = false;
+        return;
+      }
+      var l = makeLine(nl.name, nl.pts, nl.times);
+      lines.push(l); showLine(l);
+    });
+    renderLines(); scheduleLinesSave();
+  }
+
+  // ---- statistics and profiles of the other lines (DEM heights, same method as the active line) ----
+  function lineKey(l) { var t = l.pts; return t.length + ':' + (t[0] || '') + ':' + (t[t.length - 1] || ''); }
+  function lineProfile(l) {
+    if (l.prof && l.prof.key === lineKey(l)) return Promise.resolve(l.prof);
+    if (l.pts.length < 2) return Promise.resolve(null);
+    var r = resample(l.pts);
+    return loadDem(r.p).then(function () {
+      r.e = r.p.map(function (q) { return elevSync(q[0], q[1]); });
+      for (var i = 0; i < r.e.length; i++) if (isNaN(r.e[i])) r.e[i] = i ? r.e[i - 1] : 0;
+      var c = climb(r.e, 0, r.e.length - 1), lo = Math.min.apply(null, r.e), hi = Math.max.apply(null, r.e);
+      r.key = lineKey(l);
+      r.stats = { len: r.d[r.d.length - 1], up: c.up, down: c.down, min: lo, max: hi };
+      l.prof = r;
+      return r;
+    });
+  }
+  function profileOverlays() {
+    return lines.filter(function (l) { return l.id !== activeId && l.visible && l.inProfile && l.prof && l.prof.key === lineKey(l); })
+                .map(function (l) { return { d: l.prof.d, e: l.prof.e, color: l.color, name: l.name }; });
+  }
+  function renderOverlayLegend(extra) {
+    var el = $('pp-lines'); if (!el) return;
+    el.innerHTML = '';
+    extra.forEach(function (o) {
+      var sp = document.createElement('span'); sp.className = 'pp-chip';
+      sp.innerHTML = '<i></i>'; sp.querySelector('i').style.background = o.color;
+      sp.appendChild(document.createTextNode(o.name)); el.appendChild(sp);
+    });
+  }
+  function fmtDuration(ms) { var m2 = Math.round(ms / 60000); return Math.floor(m2 / 60) + 'h' + ('0' + m2 % 60).slice(-2); }
+  function lineStatsText(l) {
+    var st = l.id === activeId ? (prof ? sectionStats(0, prof.d.length - 1) : null) : (l.prof && l.prof.key === lineKey(l) ? l.prof.stats : null);
+    if (l.pts.length < 2) return 'Empty';
+    var t = st ? fmtKm(st.len) + ' · ↑' + Math.round(st.up) + ' m ↓' + Math.round(st.down) + ' m' : fmtKm(totalLength(l.id === activeId ? pts : l.pts));
+    var cur = l.id === activeId ? pts : l.pts;
+    // timestamps only describe the line while it still has the recorded points (an undo brings them back)
+    if (l.times && l.times.length === cur.length && l.times.length > 1 && l.times[0] && l.times[l.times.length - 1]) {
+      var t0 = new Date(l.times[0]), t1 = new Date(l.times[l.times.length - 1]);
+      t += ' · ' + t0.toLocaleDateString() + ', ' + fmtDuration(t1 - t0);
+    }
+    return t;
+  }
+
+  // ---- the list in the sidebar ----
+  function renderLines() {
+    var ul = $('lines-list'); if (!ul) return;
+    ul.innerHTML = '';
+    lines.forEach(function (l) {
+      var isActive = l.id === activeId, li = document.createElement('li');
+      if (isActive) li.className = 'active';
+      li.innerHTML =
+        '<div class="li-top"><input type="color" title="Colour (when not being edited)"><input type="checkbox" class="vis" title="Show on the map">' +
+        '<span class="name" title="Double-click to rename"></span>' + (isActive ? '<span class="badge">editing</span>' : '') + '</div>' +
+        '<div class="hint stats"></div>' +
+        '<div class="li-btns">' + (isActive ? '' : '<button data-a="edit" title="Edit this line (the one you are editing now is kept)">Edit</button>') +
+        (isActive ? '' : '<label class="chk" title="Show its elevation on the profile chart"><input type="checkbox" class="prof"> Profile</label>') +
+        '<button data-a="zoom">Zoom</button><button data-a="dup" title="Copy this line, e.g. to try a variant">Duplicate</button>' +
+        '<button data-a="exp" title="Download as GPX">Export</button><button data-a="del">Delete</button></div>';
+      li.querySelector('.name').textContent = l.name;
+      li.querySelector('.stats').textContent = lineStatsText(l);
+      var col = li.querySelector('input[type=color]'); col.value = l.color;
+      col.oninput = function () { l.color = col.value; showLine(l); drawChart(); scheduleLinesSave(); };
+      var vis = li.querySelector('.vis'); vis.checked = isActive || l.visible; vis.disabled = isActive;
+      vis.onchange = function () { l.visible = vis.checked; showLine(l); drawChart(); scheduleLinesSave(); };
+      var pr = li.querySelector('.prof');
+      if (pr) {
+        pr.checked = l.inProfile;
+        pr.onchange = function () {
+          l.inProfile = pr.checked; scheduleLinesSave();
+          if (l.inProfile) {
+            if ($('profile-panel').classList.contains('collapsed')) $('pp-toggle').click();
+            lineProfile(l).then(drawChart);
+          } else drawChart();
+        };
+      }
+      li.querySelector('.name').ondblclick = function () {
+        var nn = prompt('Name', l.name); if (!nn) return;
+        l.name = nn; if (isActive) $('plan-name').value = nn;
+        showLine(l); renderLines(); scheduleLinesSave(); persist();
+      };
+      if (!isActive) li.querySelector('[data-a=edit]').onclick = function () { activate(l.id); };
+      li.querySelector('[data-a=zoom]').onclick = function () { fitTo(isActive ? pts : l.pts); };
+      li.querySelector('[data-a=dup]').onclick = function () {
+        var c = makeLine(l.name + ' (copy)', (isActive ? pts : l.pts).slice(), l.times ? l.times.slice() : null);
+        lines.splice(lines.indexOf(l) + 1, 0, c); showLine(c); renderLines(); scheduleLinesSave();
+      };
+      li.querySelector('[data-a=exp]').onclick = function () { exportLine(l); };
+      li.querySelector('[data-a=del]').onclick = function () {
+        if ((isActive ? pts : l.pts).length > 1 && !confirm('Delete "' + l.name + '"?')) return;
+        if (l.layer) map.removeLayer(l.layer);
+        lines.splice(lines.indexOf(l), 1);
+        if (isActive) {
+          if (!lines.length) lines.push(makeLine('Route 1', []));
+          activeId = null; activate(lines[0].id);
+        }
+        renderLines(); drawChart(); scheduleLinesSave();
+      };
+      ul.appendChild(li);
+      if (!isActive && !l.prof && l.pts.length > 1) lineProfile(l).then(function () {
+        var st = li.querySelector('.stats'); if (st) st.textContent = lineStatsText(l);
+        if (l.inProfile) drawChart();
+      });
+    });
+  }
+  $('line-new').onclick = function () {
+    var l = makeLine('Route ' + (lines.length + 1), []);
+    lines.push(l); activate(l.id); scheduleLinesSave();
+    toast('New line: click the map to start it.', 3000);
+  };
+  $('line-width').value = otherWidth;
+  $('line-width').oninput = function () {
+    otherWidth = +this.value; saved.otherWidth = otherWidth; persist();
+    lines.forEach(function (l) { if (l.layer) l.layer.setStyle({ weight: otherWidth }); });
   };
 
-  // ---- reference tracks ----
-  var refs = [];
-  var REF_COLORS = ['#1565c0', '#00838f', '#6a1b9a', '#ef6c00', '#2e7d32'];
-  function addRef(r) {
-    r.layer = L.polyline(r.pts, { color: REF_COLORS[refs.length % REF_COLORS.length], weight: 3, opacity: 0.8, dashArray: '8 4' })
-      .bindTooltip(escapeXml(r.name), { sticky: true }).addTo(map);
-    refs.push(r); renderRefs();
-  }
-  function renderRefs() {
-    var ul = $('ref-list'); ul.innerHTML = '';
-    $('ref-section').hidden = !refs.length;
-    refs.forEach(function (r, i) {
-      var li = document.createElement('li');
-      li.innerHTML = '<div class="li-top"><input type="checkbox" checked title="Show"><span class="name"></span></div><div class="li-btns">' +
-        '<button data-a="zoom">Zoom</button><button data-a="plan" title="Copy into the plan so you can edit it">Edit as plan</button><button data-a="del">Remove</button></div>';
-      li.querySelector('.name').textContent = r.name;
-      var cb = li.querySelector('input'); cb.checked = map.hasLayer(r.layer);
-      cb.onchange = function () { cb.checked ? r.layer.addTo(map) : map.removeLayer(r.layer); };
-      li.querySelector('[data-a=zoom]').onclick = function () { fitTo(r.pts); };
-      li.querySelector('[data-a=plan]').onclick = function () {
-        if (pts.length && !confirm('Replace the current plan with "' + r.name + '"? (You can undo.)')) return;
-        snapshot(); pts = r.pts.slice(); changed(); fitTo(pts);
-      };
-      li.querySelector('[data-a=del]').onclick = function () { map.removeLayer(r.layer); refs.splice(i, 1); renderRefs(); persist(); };
-      ul.appendChild(li);
+  // ---- import: several files at once, or drop them on the map ----
+  function linesFrom(geojson) {
+    var out = [];
+    (geojson.features || []).forEach(function (f) {
+      var g = f.geometry; if (!g) return;
+      var props = f.properties || {}, name = props.name || '', ct = props.coordinateProperties || {}, times = ct.times || null;
+      if (g.type === 'LineString') out.push({ name: name, pts: g.coordinates.map(function (c) { return [c[1], c[0]]; }), times: times });
+      else if (g.type === 'MultiLineString') {
+        var all = [], allT = [];
+        g.coordinates.forEach(function (l, k) {
+          l.forEach(function (c, j) { all.push([c[1], c[0]]); allT.push(times && times[k] ? times[k][j] : null); });
+        });
+        out.push({ name: name, pts: all, times: times ? allT : null });
+      }
+    });
+    return out.filter(function (l) { return l.pts.length > 1; }).map(function (l) {
+      if (l.times && !l.times.some(Boolean)) l.times = null;
+      return l;
     });
   }
-  (saved.refs || []).forEach(addRef);
+  function importFiles(files) {
+    files = Array.prototype.filter.call(files, function (f) { return /\.(gpx|kml|geojson|json)$/i.test(f.name); });
+    if (!files.length) { toast('Choose GPX, KML or GeoJSON files.'); return; }
+    Promise.all(files.map(function (f) {
+      return f.text().then(function (txt) {
+        var gj, ext = f.name.split('.').pop().toLowerCase();
+        if (ext === 'gpx' || ext === 'kml') {
+          var dom = new DOMParser().parseFromString(txt, 'text/xml');
+          gj = ext === 'gpx' ? toGeoJSON.gpx(dom) : toGeoJSON.kml(dom);
+        } else gj = JSON.parse(txt);
+        if (gj.type === 'Feature') gj = { features: [gj] };
+        var ls = linesFrom(gj), base = f.name.replace(/\.(gpx|kml|geojson|json)$/i, '');
+        ls.forEach(function (l, i) { if (!l.name || /^(Route|Track)$/i.test(l.name)) l.name = base + (ls.length > 1 ? ' #' + (i + 1) : ''); });
+        if (!ls.length) toast('No lines found in ' + f.name);
+        return ls;
+      }).catch(function (err) { toast('Could not read ' + f.name + ': ' + err.message, 6000); return []; });
+    })).then(function (groups) {
+      var all = [].concat.apply([], groups);
+      if (!all.length) return;
+      addLines(all, true);
+      var b = L.latLngBounds([]); all.forEach(function (l) { b.extend(L.latLngBounds(l.pts)); });
+      map.fitBounds(b, { padding: [30, 30] });
+      toast('Added ' + all.length + ' line' + (all.length > 1 ? 's' : '') + '. Use "Edit" in the Lines list to switch between them.', 5000);
+    });
+  }
+  $('import').onchange = function () { var f = Array.prototype.slice.call(this.files); this.value = ''; importFiles(f); };
+  $('lines-import').onclick = function () { $('import').click(); };
+  (function dropZone() {
+    var el = map.getContainer();
+    el.addEventListener('dragover', function (e) { if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) { e.preventDefault(); el.classList.add('drop'); } });
+    el.addEventListener('dragleave', function () { el.classList.remove('drop'); });
+    el.addEventListener('drop', function (e) {
+      el.classList.remove('drop');
+      if (!e.dataTransfer || !e.dataTransfer.files.length) return;
+      e.preventDefault(); importFiles(e.dataTransfer.files);
+    });
+  })();
+
+  // ---- load the stored lines (and move older storage over once) ----
+  function loadLines() {
+    return linesDb.then(function (db) {
+      return new Promise(function (resolve) {
+        var req = db.transaction('lines').objectStore('lines').getAll();
+        req.onsuccess = function () { resolve(req.result || []); };
+        req.onerror = function () { resolve([]); };
+      });
+    }).catch(function () { return []; }).then(function (stored) {
+      stored.sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+      lines = stored.map(function (r) { return { id: r.id, name: r.name, pts: r.pts || [], times: r.times || null, color: r.color || nextColor(), visible: r.visible !== false, inProfile: !!r.inProfile }; });
+      var al = activeLine();
+      if (!al) {
+        al = makeLine(saved.name || 'Route 1', pts);
+        lines.unshift(al); activeId = al.id;
+      }
+      al.pts = pts;                                 // localStorage holds the freshest copy of the line being edited
+      $('plan-name').value = al.name;
+      (saved.refs || []).forEach(function (r) { var l = makeLine(r.name, r.pts); lines.push(l); });
+      linesLoaded = true;
+      showAllLines(); renderLines(); persist(); scheduleLinesSave();
+      lines.forEach(function (l) { if (l.inProfile && l.id !== activeId) lineProfile(l).then(drawChart); });
+    });
+  }
 
   // ======================================================================
   //  Start-up
@@ -1413,6 +1658,7 @@
   ready = true;
   setMode(mode);
   changed({});
+  loadLines();
 
   Planner.elevation = { load: loadDem, at: elevSync };
   Planner.getTrack = function () { return pts.slice(); };
