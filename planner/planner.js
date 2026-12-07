@@ -625,20 +625,60 @@
   var selMarks = L.layerGroup().addTo(map);
   function renderPointSel(fast) {
     selMarks.clearLayers();
-    if (!pointSel.size) { $('sel-bar').hidden = true; return; }
+    if (!pointSel.size) { $('sel-bar').hidden = true; removeMoveHandle(); return; }
     pointSel.forEach(function (j) {
       if (pts[j]) L.circleMarker(pts[j], { radius: 4, color: '#1565c0', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(selMarks);
     });
     if (fast) return;
+    placeMoveHandle();
+    if (map.keyboard) map.keyboard.disable();
     var idx = Array.from(pointSel).sort(function (a, b) { return a - b; });
     $('sel-count').textContent = pointSel.size + ' point' + (pointSel.size > 1 ? 's' : '') + ' selected';
     var span = idx[idx.length - 1] - idx[0] >= 1;
     $('sel-pts-straight').disabled = $('sel-pts-route').disabled = !span;
     $('sel-bar').hidden = false;
   }
+  // ---- moving the selection: a handle in its middle, or the arrow keys ----
+  var moveHandle = null, moveDrag = null;
+  function selCentre() {
+    var la = 0, ln = 0, n = 0;
+    pointSel.forEach(function (j) { if (pts[j]) { la += pts[j][0]; ln += pts[j][1]; n++; } });
+    return n ? [la / n, ln / n] : null;
+  }
+  function removeMoveHandle() { if (moveHandle) { map.removeLayer(moveHandle); moveHandle = null; } }
+  function placeMoveHandle() {
+    var c = selCentre();
+    if (!c || pointSel.size < 2) { removeMoveHandle(); return; }
+    if (!moveHandle) {
+      moveHandle = L.marker(c, { icon: L.divIcon({ className: 'move-handle', html: '\u2725', iconSize: [26, 26] }), draggable: true, keyboard: false,
+                                 bubblingMouseEvents: false, title: 'Drag to move the selected points' }).addTo(map);
+      moveHandle.on('dragstart', function () {
+        snapshot();
+        moveDrag = { start: map.latLngToLayerPoint(moveHandle.getLatLng()), orig: {} };
+        pointSel.forEach(function (j) { moveDrag.orig[j] = map.latLngToLayerPoint(pts[j]); });
+      });
+      moveHandle.on('drag', function () {
+        var d = map.latLngToLayerPoint(moveHandle.getLatLng()).subtract(moveDrag.start);
+        pointSel.forEach(function (j) { pts[j] = ll(map.layerPointToLatLng(moveDrag.orig[j].add(d))); });
+        line.setLatLngs(pts); casing.setLatLngs(pts); renderPointSel(true);
+      });
+      moveHandle.on('dragend', function () { moveDrag = null; changed({ keepSel: true }); });
+      moveHandle.on('click contextmenu', function (e) { L.DomEvent.stop(e); });
+    } else if (!moveDrag) moveHandle.setLatLng(c);
+  }
+  /** Move the selected points by (dx, dy) screen pixels. */
+  function nudgeSelection(dx, dy) {
+    if (!pointSel.size) return;
+    if (!nudgeSelection.pending) snapshot();          // one undo step per burst of key presses
+    clearTimeout(nudgeSelection.pending);
+    nudgeSelection.pending = setTimeout(function () { nudgeSelection.pending = null; changed({ keepSel: true }); }, 400);
+    pointSel.forEach(function (j) { pts[j] = ll(map.layerPointToLatLng(map.latLngToLayerPoint(pts[j]).add([dx, dy]))); });
+    line.setLatLngs(pts); casing.setLatLngs(pts); renderPointSel(true); placeMoveHandle();
+  }
   function clearPointSel(silent) {
     if (!pointSel.size) return;
-    pointSel.clear();
+    pointSel.clear(); removeMoveHandle();
+    if (map.keyboard) map.keyboard.enable();
     if (!silent) renderHandles(); else { selMarks.clearLayers(); $('sel-bar').hidden = true; }
   }
   function deleteSelected() {
@@ -1010,6 +1050,11 @@
     else if (e.key === 'Enter' && measure.active) finishMeasure();
     else if ((e.key === 'm' || e.key === 'M') && lastMouse) startMeasure(lastMouse);
     else if ((e.key === 'Delete' || e.key === 'Backspace') && pointSel.size) { e.preventDefault(); deleteSelected(); }
+    else if (pointSel.size && /^Arrow/.test(e.key)) {
+      e.preventDefault();
+      var st = e.shiftKey ? 10 : 1;
+      nudgeSelection(e.key === 'ArrowLeft' ? -st : e.key === 'ArrowRight' ? st : 0, e.key === 'ArrowUp' ? -st : e.key === 'ArrowDown' ? st : 0);
+    }
   });
 
   // ======================================================================

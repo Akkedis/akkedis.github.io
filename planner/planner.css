@@ -144,3 +144,6 @@ body.gr-open #main { margin-right: min(46vw, 640px); }
 .gg-opt { display: block; font-size: 13px; margin: 2px 0; }
 .gg-opt button { padding: 0 6px; font-size: 12px; }
 #gr-table tr.grid-row td { color: #555; font-style: italic; }
+
+.move-handle { background: #1565c0; color: #fff; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0,0,0,.5); font: bold 16px/22px sans-serif; text-align: center; cursor: move; }
+.sel-hint { color: #555; font-size: 12px; }
