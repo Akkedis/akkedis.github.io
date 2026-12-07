@@ -359,10 +359,11 @@
   $('pp-cmp').onchange = function () { saved.cmpMode = this.value; persist(); drawChart(); };
   // ---- time-estimate settings (wired up once the whole script has run: timeCfg is defined further down) ----
   setTimeout(function () {
-    var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', factor: 'tm-factor', rest: 'tm-rest', up: 'tm-up', down: 'tm-down' };
+    var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', desc: 'tm-desc', factor: 'tm-factor', rest: 'tm-rest', stops: 'tm-stops',
+                rough: 'tm-rough', bundu: 'tm-bundu', up: 'tm-up', down: 'tm-down' };
     function show() {
-      Object.keys(ids).forEach(function (k) { var o = document.querySelector('output[for=' + ids[k] + ']'); if (o) o.textContent = (k === 'factor' ? '\u00d7' : k === 'climb' ? '+' : '') + $(ids[k]).value; });
-      $('tm-climb-row').style.display = timeCfg.method === 'tobler' || timeCfg.method === 'din' ? 'none' : '';
+      Object.keys(ids).forEach(function (k) { var o = document.querySelector('output[for=' + ids[k] + ']'); if (o) o.textContent = (/factor|rough|bundu/.test(k) ? '\u00d7' : k === 'climb' || k === 'desc' ? '+' : '') + $(ids[k]).value; });
+      $('tm-climb-row').style.display = $('tm-desc-row').style.display = timeCfg.method === 'tobler' || timeCfg.method === 'din' ? 'none' : '';
       $('tm-up-row').style.display = $('tm-down-row').style.display = timeCfg.method === 'din' ? '' : 'none';
       $('tm-summary').textContent = timeSummary();
     }
@@ -412,6 +413,13 @@
     return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
   }
   function ll(p) { return [p.lat, p.lng]; }
+  // Terrain marks: pts[i][2] = 'r' (rough) or 'b' (bundu bashing) marks the stretch from point i to point i+1.
+  /** ll(), keeping the terrain mark of the point it replaces. */
+  function llk(p, old) { var q = ll(p); if (old && old[2]) q.push(old[2]); return q; }
+  var TERRAIN = { r: 'Rough', b: 'Bundu bashing' };
+  function terrainFactor(k, cfg) { cfg = cfg || timeCfg; return k === 'b' ? cfg.bundu || 2.5 : k === 'r' ? cfg.rough || 1.5 : 1; }
+  /** Copy of a point with the given terrain mark ('' = normal path). */
+  function withTerrain(q, k) { var o = [q[0], q[1]]; if (k) o.push(k); return o; }
   function fmtKm(m) { return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' km'; }
   function fmtTime(h) { var hh = Math.floor(h), mm = Math.round((h - hh) * 60); if (mm === 60) { hh++; mm = 0; } return hh + 'h' + (mm < 10 ? '0' : '') + mm; }
   function dms(v, pos, neg) {
@@ -594,6 +602,23 @@
 
   var casing = L.polyline([], { color: '#fff', weight: 7, opacity: 0.8, interactive: false }).addTo(map);
   var line = L.polyline([], { color: '#c2185b', weight: 4, opacity: 0.95 }).addTo(map);
+  var terrainLayer = L.layerGroup().addTo(map);
+  /** Rough / bundu-bashing stretches of the line being edited: a dotted band along the line. */
+  function renderTerrain() {
+    terrainLayer.clearLayers();
+    if (typeof activeHidden === 'function' && activeHidden()) return;
+    var run = null, flush = function () {
+      if (run && run.p.length > 1) L.polyline(run.p, { color: run.k === 'b' ? '#1b5e20' : '#6d4c41', weight: 9, opacity: 0.85, dashArray: '1 8', lineCap: 'round', interactive: false })
+        .addTo(terrainLayer);
+      run = null;
+    };
+    for (var i = 0; i < pts.length - 1; i++) {
+      var k = pts[i][2] || '';
+      if (run && run.k !== k) flush();
+      if (k) { if (!run) run = { k: k, p: [pts[i]] }; run.p.push(pts[i + 1]); }
+    }
+    flush();
+  }
   var selLine = L.polyline([], { color: '#1565c0', weight: 6, opacity: 0.9, interactive: false }).addTo(map);
   var pendingLine = L.polyline([], { color: '#c2185b', weight: 3, dashArray: '6 6', interactive: false }).addTo(map);
   var handles = L.layerGroup().addTo(map);
@@ -620,6 +645,7 @@
 
   function renderHandles() {
     handles.clearLayers();
+    renderTerrain();
     if (activeHidden()) { if (selMarks) selMarks.clearLayers(); setHint('The line you are editing is hidden: tick it in the Lines list to see and edit it.'); return; }
     if (!pts.length) { setHint(); return; }
     var b = map.getBounds().pad(0.25), vis = [];
@@ -656,9 +682,9 @@
     m.on('drag', function (e) {
       if (group) {
         var d = map.latLngToLayerPoint(e.latlng).subtract(group.start);
-        pointSel.forEach(function (j) { pts[j] = ll(map.layerPointToLatLng(group.orig[j].add(d))); });
+        pointSel.forEach(function (j) { pts[j] = llk(map.layerPointToLatLng(group.orig[j].add(d)), pts[j]); });
         renderPointSel(true);
-      } else pts[i] = ll(e.latlng);
+      } else pts[i] = llk(e.latlng, pts[i]);
       line.setLatLngs(pts); casing.setLatLngs(pts);
     });
     m.on('dragend', function () { changed(group ? { keepSel: true } : null); group = null; });
@@ -670,10 +696,10 @@
     });
   }
   function addMid(i) {
-    var mid = [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2];
+    var mid = withTerrain([(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2], pts[i][2]);
     var m = L.marker(mid, { icon: ICONS.mid, draggable: true, keyboard: false, bubblingMouseEvents: false }).addTo(handles);
     m.on('dragstart', function () { snapshot(); pts.splice(i + 1, 0, mid); });
-    m.on('drag', function (e) { pts[i + 1] = ll(e.latlng); line.setLatLngs(pts); casing.setLatLngs(pts); });
+    m.on('drag', function (e) { pts[i + 1] = llk(e.latlng, pts[i]); line.setLatLngs(pts); casing.setLatLngs(pts); });
     m.on('dragend', function () { changed(); });
     m.on('click', function (e) { L.DomEvent.stop(e); });
   }
@@ -726,7 +752,8 @@
     var idx = Array.from(pointSel).sort(function (a, b) { return a - b; });
     $('sel-count').textContent = pointSel.size + ' point' + (pointSel.size > 1 ? 's' : '') + ' selected';
     var span = idx[idx.length - 1] - idx[0] >= 1;
-    $('sel-pts-straight').disabled = $('sel-pts-route').disabled = !span;
+    $('sel-pts-straight').disabled = $('sel-pts-route').disabled = $('sel-pts-terrain').disabled = !span;
+    $('sel-pts-terrain').options[2].text = 'Rough ×' + timeCfg.rough; $('sel-pts-terrain').options[3].text = 'Bundu bashing ×' + timeCfg.bundu;
     $('sel-bar').hidden = false;
   }
   // ---- moving the selection: a handle in its middle, or the arrow keys ----
@@ -750,7 +777,7 @@
       });
       moveHandle.on('drag', function () {
         var d = map.latLngToLayerPoint(moveHandle.getLatLng()).subtract(moveDrag.start);
-        pointSel.forEach(function (j) { pts[j] = ll(map.layerPointToLatLng(moveDrag.orig[j].add(d))); });
+        pointSel.forEach(function (j) { pts[j] = llk(map.layerPointToLatLng(moveDrag.orig[j].add(d)), pts[j]); });
         line.setLatLngs(pts); casing.setLatLngs(pts); renderPointSel(true);
       });
       moveHandle.on('dragend', function () { moveDrag = null; changed({ keepSel: true }); });
@@ -763,7 +790,7 @@
     if (!nudgeSelection.pending) snapshot();          // one undo step per burst of key presses
     clearTimeout(nudgeSelection.pending);
     nudgeSelection.pending = setTimeout(function () { nudgeSelection.pending = null; changed({ keepSel: true }); }, 400);
-    pointSel.forEach(function (j) { pts[j] = ll(map.layerPointToLatLng(map.latLngToLayerPoint(pts[j]).add([dx, dy]))); });
+    pointSel.forEach(function (j) { pts[j] = llk(map.layerPointToLatLng(map.latLngToLayerPoint(pts[j]).add([dx, dy])), pts[j]); });
     line.setLatLngs(pts); casing.setLatLngs(pts); renderPointSel(true); placeMoveHandle();
   }
   function clearPointSel(silent) {
@@ -796,6 +823,14 @@
   $('sel-pts-straight').onclick = function () { replaceSelectedSpan(false); };
   $('sel-pts-route').onclick = function () { replaceSelectedSpan(true); };
   $('sel-pts-clear').onclick = function () { clearPointSel(); };
+  $('sel-pts-terrain').onchange = function () {
+    var v = this.value; this.value = '';
+    var idx = Array.from(pointSel).sort(function (a, b) { return a - b; });
+    if (!v || idx.length < 2) return;
+    var k = v === '-' ? '' : v, np = pts.slice();
+    snapshot(); markSegments(np, idx[0], idx[idx.length - 1] - 1, k); pts = np; changed();
+    toast(k ? TERRAIN[k] + ' marked between the first and last selected point (×' + terrainFactor(k) + ' in the time estimate).' : 'Marked as normal path.', 4000);
+  };
 
   (function boxSelect() {
     var el = map.getContainer(), start = null, rect = null, additive = false;
@@ -1005,7 +1040,7 @@
     L.DomEvent.stop(e);
     if (measure.active) { addMeasurePoint(e.latlng); return; }
     var n = nearestOnTrack(e.latlng); if (n.i < 0) return;
-    snapshot(); pts.splice(n.i + 1, 0, ll(map.layerPointToLatLng(n.pt))); changed();
+    snapshot(); pts.splice(n.i + 1, 0, llk(map.layerPointToLatLng(n.pt), pts[n.i])); changed();
   });
 
   // ---- modes ----
@@ -1130,7 +1165,12 @@
   // ---- buttons ----
   $('undo').onclick = undo;
   $('redo').onclick = redo;
-  $('reverse').onclick = function () { snapshot(); pts.reverse(); changed(); };
+  $('reverse').onclick = function () {
+    snapshot();
+    var n = pts.length, k = pts.map(function (q) { return q[2]; });      // terrain marks belong to stretches: move them along
+    pts = pts.slice().reverse().map(function (q, j) { return withTerrain(q, j < n - 1 ? k[n - 2 - j] : ''); });
+    changed();
+  };
   $('clear').onclick = function () {
     if (!pts.length || !confirm('Clear the whole plan? (You can undo.)')) return;
     snapshot(); pts = []; changed();
@@ -1166,23 +1206,23 @@
   var profToken = 0;
 
   function resample(track) {
-    var d = [], p = [], vi = [], total = 0;
-    if (track.length < 2) return { d: d, p: p, vi: vi };
-    d.push(0); p.push(track[0]); vi.push(0);
+    var d = [], p = [], vi = [], k = [], total = 0;
+    if (track.length < 2) return { d: d, p: p, vi: vi, k: k };
+    d.push(0); p.push(track[0]); vi.push(0); k.push(track[0][2] || '');
     var carry = 0;
     for (var i = 0; i < track.length - 1; i++) {
       var a = track[i], b = track[i + 1], L0 = dist(a, b);
       var s = STEP - carry;
       while (s < L0) {
         var f = s / L0;
-        d.push(total + s); p.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]); vi.push(i);
+        d.push(total + s); p.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]); vi.push(i); k.push(a[2] || '');
         s += STEP;
       }
       carry = L0 - (s - STEP);
       total += L0;
-      if (i === track.length - 2 || carry > STEP / 2) { d.push(total); p.push(b); vi.push(i); carry = 0; }
+      if (i === track.length - 2 || carry > STEP / 2) { d.push(total); p.push(b); vi.push(i); k.push(a[2] || ''); carry = 0; }
     }
-    return { d: d, p: p, vi: vi };
+    return { d: d, p: p, vi: vi, k: k };
   }
 
   function computeProfile() {
@@ -1311,47 +1351,61 @@
   }
   /** Naismith's rule: 5 km/h plus 1 hour per 600 m of ascent. */
   // ---- walking-time estimate (settings: method, flat speed, climb rate, pace factor, rests) ----
-  var timeCfg = Object.assign({ method: 'naismith', flat: 5, climb: 600, factor: 1, rest: 0, up: 300, down: 500 }, saved.timeCfg || {});
+  var timeCfg = Object.assign({ method: 'naismith', flat: 5, climb: 600, desc: 0, factor: 1, rest: 0, stops: 0, rough: 1.5, bundu: 2.5, up: 300, down: 500 }, saved.timeCfg || {});
   /** Hours to walk samples i0..i1 of the profile. */
+  var STEEP_DOWN = 0.15;    // descents steeper than 15 % get the extra descent time (gentle ones are walked at about flat speed)
+  /** Hours for one short stretch (dd metres along, dh metres up or down), before the pace factor and rests. */
+  function binHours(dd, dh, cfg) {
+    if (cfg.method === 'din') {
+      var th = dd / 1000 / cfg.flat, tv = dh > 0 ? dh / cfg.up : -dh / cfg.down;
+      return Math.max(th, tv) + Math.min(th, tv) / 2;
+    }
+    if (cfg.method === 'tobler') {
+      var k = cfg.flat / (6 * Math.exp(-3.5 * 0.05)), sl = dd ? dh / dd : 0;
+      return dd / 1000 / (k * 6 * Math.exp(-3.5 * Math.abs(sl + 0.05)));
+    }
+    var h = dd / 1000 / cfg.flat + Math.max(0, dh) / cfg.climb;
+    if (dh < 0 && dd && -dh / dd > STEEP_DOWN) h += -dh / 100 * (cfg.desc || 0) / 60;
+    return h;
+  }
   function walkTime(i0, i1, P, cfg) {
     P = P || prof; cfg = cfg || timeCfg;
-    var d = P.d, e = P.e, flat = cfg.flat, h = 0, up = 0, BIN = 50, timeCfgL = cfg;
+    var d = P.d, e = P.e, h = 0, BIN = 50;
     // work in ~50 m steps so gradients are not just DEM noise
     var idx = [i0];
     for (var i = i0 + 1; i <= i1; i++) if (d[i] - d[idx[idx.length - 1]] >= BIN || i === i1) idx.push(i);
-    if (timeCfgL.method === 'din') {
-      // DIN 33466 (German/Swiss hiking time): per stretch, the larger of horizontal and vertical time plus half the smaller
-      for (var jd = 1; jd < idx.length; jd++) {
-        var ddd = d[idx[jd]] - d[idx[jd - 1]], dhd = e[idx[jd]] - e[idx[jd - 1]];
-        var th = ddd / 1000 / flat, tv = dhd > 0 ? dhd / timeCfgL.up : -dhd / timeCfgL.down;
-        h += Math.max(th, tv) + Math.min(th, tv) / 2;
-      }
-    } else if (timeCfgL.method === 'tobler') {
-      // Tobler: 6 km/h * exp(-3.5 |slope + 0.05|), scaled so that flat ground matches the chosen flat speed
-      var k = flat / (6 * Math.exp(-3.5 * 0.05));
-      for (var j = 1; j < idx.length; j++) {
-        var dd = d[idx[j]] - d[idx[j - 1]], dh = e[idx[j]] - e[idx[j - 1]], sl = dd ? dh / dd : 0;
-        h += dd / 1000 / (k * 6 * Math.exp(-3.5 * Math.abs(sl + 0.05)));
-      }
+    if (cfg.method === 'din' || cfg.method === 'tobler') {
+      for (var j = 1; j < idx.length; j++) h += binHours(d[idx[j]] - d[idx[j - 1]], e[idx[j]] - e[idx[j - 1]], cfg);
     } else {
-      up = climb(e, i0, i1).up;
-      h = (d[i1] - d[i0]) / 1000 / flat + up / timeCfgL.climb;
-      if (timeCfgL.method === 'langmuir') {
-        // Langmuir: descents of 5-12 degrees save 10 min per 300 m, steeper than 12 degrees cost 10 min per 300 m
-        for (var q = 1; q < idx.length; q++) {
-          var ddq = d[idx[q]] - d[idx[q - 1]], dhq = e[idx[q]] - e[idx[q - 1]];
-          if (dhq >= 0 || !ddq) continue;
+      // Naismith: flat time + climb time (total ascent, with the usual small-bump filter) + extra time on steep descents
+      h = (d[i1] - d[i0]) / 1000 / cfg.flat + climb(e, i0, i1).up / cfg.climb;
+      for (var q = 1; q < idx.length; q++) {
+        var ddq = d[idx[q]] - d[idx[q - 1]], dhq = e[idx[q]] - e[idx[q - 1]];
+        if (dhq >= 0 || !ddq) continue;
+        if (cfg.desc && -dhq / ddq > STEEP_DOWN) h += -dhq / 100 * cfg.desc / 60;
+        if (cfg.method === 'langmuir') {
+          // Langmuir: descents of 5-12 degrees save 10 min per 300 m, steeper than 12 degrees cost 10 min per 300 m
+          // (the saving never makes a stretch faster than 1.5 x the flat speed)
           var deg = Math.atan(-dhq / ddq) * 180 / Math.PI;
-          if (deg >= 5 && deg <= 12) h -= (-dhq) / 300 * (10 / 60);
+          if (deg >= 5 && deg <= 12) h -= Math.min((-dhq) / 300 * (10 / 60), ddq / 1000 / cfg.flat / 3);
           else if (deg > 12) h += (-dhq) / 300 * (10 / 60);
         }
       }
     }
-    h *= timeCfgL.factor;
-    return h * (1 + timeCfgL.rest / 60);          // rests: minutes added per hour of walking
+    // marked stretches (rough ground, bundu bashing) take their factor times as long
+    if (P.k) for (var t = 1; t < idx.length; t++) {
+      var kf = terrainFactor(P.k[idx[t]], cfg);
+      if (kf !== 1) h += (kf - 1) * binHours(d[idx[t]] - d[idx[t - 1]], e[idx[t]] - e[idx[t - 1]], cfg);
+    }
+    h *= cfg.factor;
+    return h * (1 + cfg.rest / 60);          // short rests: minutes added per hour of walking
   }
+  /** Long stops (lunch, waiting for the group): a fixed number of minutes for the whole day, in hours. */
+  function longStops(cfg) { return ((cfg || timeCfg).stops || 0) / 60; }
   // ---- calibration from recorded tracks (GPX with timestamps) ----
-  /** Split a recorded line into ~200 m pieces with distance, climb (DEM), moving time and stopped time. */
+  /** Split a recorded line into ~200 m pieces with distance, climb (DEM), steep descent, moving time, short stops and terrain mark;
+      long stops (10 min or more: lunch, waiting) are counted apart. */
+  var LONG_STOP = 600;
   function recordedPieces(l) {
     var t = l.times.map(function (x) { return new Date(x).getTime(); }), P = l.pts, n = P.length;
     return loadDem(P).then(function () {
@@ -1360,51 +1414,91 @@
       // light smoothing: GPS points can be a few metres apart, the DEM is ~30 m
       var es = e.map(function (_, i) { var a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2), s2 = 0; for (var k = a; k <= b; k++) s2 += e[k]; return s2 / (b - a + 1); });
       // stops: stretches where you stay within ~25 m of one spot, at the same height, for at least 2 minutes
-      // (slow climbing or scrambling is not a stop)
+      // (slow climbing or scrambling is not a stop); 1 = short stop, 2 = long stop
       var stopAt = new Uint8Array(n);       // interval i-1 -> i lies inside a stop
       for (var a = 0; a < n - 1; ) {
         var b = a;
         while (b + 1 < n && dist(P[a], P[b + 1]) <= 25 && Math.abs(es[b + 1] - es[a]) <= 8) b++;    // same spot and same height
-        if (b > a && (t[b] - t[a]) / 1000 >= 120) { for (var q = a + 1; q <= b; q++) stopAt[q] = 1; a = b; } else a++;
+        var dur = (t[b] - t[a]) / 1000;
+        if (b > a && dur >= 120) { for (var q = a + 1; q <= b; q++) stopAt[q] = dur >= LONG_STOP ? 2 : 1; a = b; } else a++;
       }
-      var pieces = [], cur = null, total = { dist: 0, up: 0, moving: 0, stopped: 0, span: (t[n - 1] - t[0]) / 3600000 };
+      var pieces = [], cur = null, cum = 0, total = { dist: 0, up: 0, moving: 0, stopped: 0, longStop: 0, span: (t[n - 1] - t[0]) / 3600000 };
       for (i = 1; i < n; i++) {
         var dd = dist(P[i - 1], P[i]), dt = (t[i] - t[i - 1]) / 1000;
         if (!(dt >= 0) || !isFinite(dt)) continue;
-        var stopped = stopAt[i] === 1;
-        if (!cur) cur = { dist: 0, moving: 0, i0: i - 1 };
-        cur.dist += dd;
-        if (stopped) total.stopped += dt / 3600; else cur.moving += dt / 3600;
+        if (!cur) cur = { dist: 0, moving: 0, stopped: 0, i0: i - 1, km0: cum, kd: {} };
+        cur.dist += dd; cum += dd;
+        var kk = P[i - 1][2] || ''; cur.kd[kk] = (cur.kd[kk] || 0) + dd;
+        if (stopAt[i] === 2) total.longStop += dt / 3600;
+        else if (stopAt[i] === 1) cur.stopped += dt / 3600;
+        else cur.moving += dt / 3600;
         if (cur.dist >= 200 || i === n - 1) {
-          cur.up = climb(es, cur.i0, i).up;
-          cur.down = climb(es, cur.i0, i).down;
+          var c = climb(es, cur.i0, i);
+          cur.up = c.up; cur.down = c.down;
+          // descent on steep ground (steeper than 15 %), in ~50 m steps
+          var sd = 0, j0 = cur.i0, acc = 0;
+          for (var j = cur.i0 + 1; j <= i; j++) {
+            acc += dist(P[j - 1], P[j]);
+            if (acc >= 50 || j === i) { var dh = es[j] - es[j0]; if (dh < 0 && acc && -dh / acc > STEEP_DOWN) sd -= dh; j0 = j; acc = 0; }
+          }
+          cur.steepDown = sd; cur.end = cum; cur.took = cur.moving + cur.stopped;   // short stops (breathers, regrouping) count as walking
+          cur.kind = Object.keys(cur.kd).reduce(function (best, k) { return cur.kd[k] > (cur.kd[best] || 0) ? k : best; }, '');
           pieces.push(cur);
-          total.dist += cur.dist; total.up += cur.up; total.moving += cur.moving;
+          total.dist += cur.dist; total.up += cur.up; total.moving += cur.moving; total.stopped += cur.stopped;
           cur = null;
         }
       }
       return { pieces: pieces, total: total };
     });
   }
-  /** Fit moving time = dist / flat + up / climbRate over the pieces (least squares, robust). */
+  /** Least squares: hours (moving + short stops) = km * a + metres up * b (+ metres of steep descent * c). */
+  function lsqPace(keep, withDesc) {
+    var m = withDesc ? 3 : 2, A = [], B = [], i, j, k;
+    for (i = 0; i < m; i++) { A.push([0, 0, 0].slice(0, m)); B.push(0); }
+    keep.forEach(function (p) {
+      var x = [p.dist / 1000, p.up, p.steepDown];
+      for (i = 0; i < m; i++) { B[i] += x[i] * p.took; for (j = 0; j < m; j++) A[i][j] += x[i] * x[j]; }
+    });
+    for (i = 0; i < m; i++) {          // Gaussian elimination with pivoting
+      var piv = i; for (k = i + 1; k < m; k++) if (Math.abs(A[k][i]) > Math.abs(A[piv][i])) piv = k;
+      var tA = A[i]; A[i] = A[piv]; A[piv] = tA; var tB = B[i]; B[i] = B[piv]; B[piv] = tB;
+      if (Math.abs(A[i][i]) < 1e-12) return null;
+      for (k = i + 1; k < m; k++) { var f = A[k][i] / A[i][i]; for (j = i; j < m; j++) A[k][j] -= f * A[i][j]; B[k] -= f * B[i]; }
+    }
+    var x = new Array(m);
+    for (i = m - 1; i >= 0; i--) { var sum = B[i]; for (j = i + 1; j < m; j++) sum -= A[i][j] * x[j]; x[i] = sum / A[i][i]; }
+    return { a: x[0], b: x[1], c: m === 3 ? x[2] : 0 };
+  }
+  /** Fit flat speed, climb time and steep-descent time to the time of normal (unmarked) pieces, robustly.
+      Short stops are part of that time: with a heavy pack or a group, catching your breath and regrouping are part of
+      how long a climb takes. Long stops (lunch) are counted apart. */
   function fitPace(pieces) {
-    var keep = pieces.filter(function (p) { return p.moving > 0 && p.dist > 50; });
+    var keep = pieces.filter(function (p) { return p.took > 0 && p.dist > 50 && !p.kind; });
     var res = null;
     for (var pass = 0; pass < 3; pass++) {
-      var sdd = 0, sdu = 0, suu = 0, sdt = 0, sut = 0;
-      keep.forEach(function (p) { var D = p.dist / 1000; sdd += D * D; sdu += D * p.up; suu += p.up * p.up; sdt += D * p.moving; sut += p.up * p.moving; });
-      var det = sdd * suu - sdu * sdu;
-      if (!det) return null;
-      var a = (sdt * suu - sut * sdu) / det, b = (sut * sdd - sdt * sdu) / det;   // hours per km, hours per metre of climb
-      if (a <= 0) return null;
-      if (b <= 0) b = 1 / 2000;    // hardly any climbing in the data
-      res = { flat: 1 / a, climb: 1 / b, plausible: 1 / a > 1.5 && 1 / a < 8 && 1 / b > 150 && 1 / b < 1500 };
+      if (keep.length < 4) return res;
+      var sdTot = keep.reduce(function (s2, p) { return s2 + p.steepDown; }, 0);
+      var r = sdTot > 80 ? lsqPace(keep, true) : null;        // only fit the descent time when there was real steep descent
+      if (!r || r.c < 0) r = lsqPace(keep, false);
+      if (!r || r.a <= 0) return res;
+      if (r.b <= 0) r.b = 1 / 2000;    // hardly any climbing in the data
+      var descMin = r.c * 100 * 60;
+      res = { flat: 1 / r.a, climb: 1 / r.b, desc: descMin, descFitted: sdTot > 80,
+              plausible: 1 / r.a > 1.5 && 1 / r.a < 8 && 1 / r.b > 150 && 1 / r.b < 12000 && descMin < 40 };
       // drop pieces that are far off (GPS glitches, scrambles, photo stops that were not caught)
-      var errs = keep.map(function (p) { return Math.abs(p.moving - (p.dist / 1000 * a + p.up * b)); });
+      var errs = keep.map(function (p) { return Math.abs(p.took - (p.dist / 1000 * r.a + p.up * r.b + p.steepDown * r.c)); });
       var med = errs.slice().sort(function (x, y) { return x - y; })[errs.length >> 1] || 0;
       keep = keep.filter(function (_, i) { return errs[i] <= Math.max(4 * med, 1 / 60); });
     }
     return res;
+  }
+  /** Model hours for a recorded piece (before rests), with settings cfg. */
+  function pieceHours(p, cfg) {
+    var h;
+    if (cfg.method === 'din') { var th = p.dist / 1000 / cfg.flat, tv = p.up / cfg.up + p.down / cfg.down; h = Math.max(th, tv) + Math.min(th, tv) / 2; }
+    else if (cfg.method === 'tobler') h = binHours(p.dist, p.up - p.down, cfg);
+    else h = p.dist / 1000 / cfg.flat + p.up / cfg.climb + p.steepDown / 100 * (cfg.desc || 0) / 60;
+    return h * (cfg.factor || 1);
   }
   function round(v, step) { return Math.round(v / step) * step; }
   function calibrate(list) {
@@ -1414,66 +1508,123 @@
     Promise.all(recs.map(function (l) {
       return recordedPieces({ pts: l.id === activeId ? pts : l.pts, times: l.times }).then(function (r) { r.line = l; return r; });
     })).then(function (rs) {
-      var pieces = [].concat.apply([], rs.map(function (r) { return r.pieces; }));
-      var T = { dist: 0, up: 0, moving: 0, stopped: 0, span: 0 };
+      var T = { dist: 0, up: 0, moving: 0, stopped: 0, longStop: 0, span: 0 };
       rs.forEach(function (r) { Object.keys(T).forEach(function (k) { T[k] += r.total[k]; }); });
       // the current settings' estimate (without rests) for the same tracks
-      var est = 0, noRest = Object.assign({}, timeCfg, { rest: 0 });
+      var est = 0, noRest = Object.assign({}, timeCfg);
       rs.forEach(function (r) {
         var pr = resample(r.line.id === activeId ? pts : r.line.pts);
         pr.e = pr.p.map(function (q) { var v = elevSync(q[0], q[1]); return isNaN(v) ? 0 : v; });
-        est += walkTime(0, pr.d.length - 1, pr, noRest);
+        est += walkTime(0, pr.d.length - 1, pr, noRest) + longStops();
       });
-      var fit = fitPace(pieces);
-      showCalibration(rs, T, est, fit);
+      showCalibration(rs, T, est);
     });
   }
-  function showCalibration(rs, T, est, fit) {
+  function showCalibration(rs, T, est) {
     var box = $('calib'), name = rs.length === 1 ? '“' + rs[0].line.name + '”' : rs.length + ' recorded tracks';
-    var restPerH = T.moving ? Math.min(30, T.stopped / T.moving * 60) : 0, ratio = T.moving / est;
+    var all = [].concat.apply([], rs.map(function (r) { r.pieces.forEach(function (p) { p.track = r.line.name; }); return r.pieces; }));
+    var normal = function (p) { return !p.kind && !p.slow; };
+    var fit, restPerH, ref, slow = [];
+    // two rounds: fit, find stretches far slower than the fit (unmarked bush, scrambles), leave them out, fit again
+    for (var round2 = 0; round2 < 2; round2++) {
+      fit = fitPace(all.filter(normal));
+      if (fit && !fit.plausible) fit = null;      // e.g. a sparse or odd recording: offer only the overall correction
+      var mv = 0, st = 0;
+      all.forEach(function (p) { if (normal(p)) { mv += p.moving; st += p.stopped; } });
+      restPerH = mv ? st / mv * 60 : 0;       // shown for information: short stops are already inside the fitted times
+      ref = fit ? { method: 'naismith', flat: fit.flat, climb: fit.climb, desc: Math.max(0, fit.desc), factor: 1 } : Object.assign({}, timeCfg);
+      if (round2) break;
+      // slow stretches: at least 2x the time the fitted pace (with short rests) gives, over 300 m or more
+      slow = [];
+      rs.forEach(function (r) {
+        var run = null;
+        r.pieces.forEach(function (p, i) {
+          var model = pieceHours(p, ref), took = p.took;
+          var isSlow = !p.kind && model > 0 && took > 2 * model;
+          if (isSlow) { if (!run) run = { track: r.line.name, km0: p.km0, ps: [] }; run.ps.push(p); run.end = p.end; run.gap = 0; }
+          else if (run && !p.kind && run.gap === 0 && r.pieces[i + 1] && !r.pieces[i + 1].kind &&
+                   r.pieces[i + 1].took > 2 * pieceHours(r.pieces[i + 1], ref)) { run.ps.push(p); run.gap = 1; }
+          else { if (run && run.end - run.km0 >= 300) slow.push(run); run = null; }
+        });
+        if (run && run.end - run.km0 >= 300) slow.push(run);
+      });
+      slow.forEach(function (sl) { sl.ps.forEach(function (p) { p.slow = true; }); });
+      if (!slow.length) break;
+    }
+    var restOf = function (h) { return fit ? h : h * (1 + timeCfg.rest / 60); };
+    slow.forEach(function (sl) {
+      sl.took = sl.ps.reduce(function (s2, p) { return s2 + p.took; }, 0);
+      sl.factor = sl.took / restOf(sl.ps.reduce(function (s2, p) { return s2 + pieceHours(p, ref); }, 0));
+    });
+    // marked terrain: how many times your normal time it took
+    var terr = {};
+    all.forEach(function (p) {
+      if (!p.kind) return;
+      var o = terr[p.kind] = terr[p.kind] || { dist: 0, took: 0, model: 0 };
+      o.dist += p.dist; o.took += p.took; o.model += restOf(pieceHours(p, ref));
+    });
+    Object.keys(terr).forEach(function (k) { terr[k].factor = terr[k].model ? terr[k].took / terr[k].model : 1; });
+    var longMin = T.longStop * 60, ratio = (T.span - T.longStop) / Math.max(0.01, est - longStops());
     var html = '<div class="calib-head"><b>Calibration from ' + escapeXml(name) + '</b><button class="icon-btn" id="calib-x">&#x2715;</button></div>' +
-      '<table><tr><td>Recorded</td><td><b>' + fmtTime(T.span) + '</b> total: ' + fmtTime(T.moving) + ' moving, ' + fmtTime(T.stopped) + ' stopped</td></tr>' +
+      '<table><tr><td>Recorded</td><td><b>' + fmtTime(T.span) + '</b> total: ' + fmtTime(T.moving) + ' moving, ' + fmtTime(T.stopped) + ' short stops, ' +
+      fmtTime(T.longStop) + ' long stops (10 min or more)</td></tr>' +
       '<tr><td>Track</td><td>' + fmtKm(T.dist) + ' &middot; &uarr;' + Math.round(T.up) + ' m (same heights as the planner)</td></tr>' +
-      '<tr><td>Estimate now</td><td><b>' + fmtTime(est) + '</b> moving (' + timeSummary().replace(/ · \+\d+ min\/h rests/, '') + ')<br>' +
-      'you were <b>' + Math.round(Math.abs(ratio - 1) * 100) + '% ' + (ratio >= 1 ? 'slower' : 'faster') + '</b> than this</td></tr>';
-    if (fit && !fit.plausible) fit = null;      // e.g. a sparse or odd recording: offer only the overall correction
+      '<tr><td>Estimate now</td><td><b>' + fmtTime(est) + '</b> total (' + timeSummary() + ')<br>' +
+      'without long stops you were <b>' + Math.round(Math.abs(ratio - 1) * 100) + '% ' + (ratio >= 1 ? 'slower' : 'faster') + '</b> than this</td></tr>';
     var flat = fit ? round(fit.flat, 0.25) : null, climbMin = fit ? Math.max(0.5, Math.round(6000 / fit.climb * 2) / 2) : null, climbR = fit ? 6000 / climbMin : null;
+    var descMin = fit ? Math.max(0, Math.round(fit.desc * 2) / 2) : null;
     // how fast height was really gained on steep ground (over 15 %): what people usually mean by "climbing speed"
-    var steepV = [];
-    rs.forEach(function (r) { r.pieces.forEach(function (q) { if (q.dist > 50 && q.moving > 0 && q.up / q.dist > 0.15) steepV.push(q.up / q.moving); }); });
-    steepV.sort(function (a, b) { return a - b; });
-    var realClimb = steepV.length >= 5 ? steepV[steepV.length >> 1] : null;
-    var descV = [], flatV = [];
-    rs.forEach(function (r) { r.pieces.forEach(function (q) {
-      if (q.dist > 50 && q.moving > 0 && q.down / q.dist > 0.15) descV.push(q.down / q.moving);
-      if (q.dist > 50 && q.moving > 0 && (q.up + q.down) / q.dist < 0.04) flatV.push(q.dist / 1000 / q.moving);
-    }); });
-    descV.sort(function (a, b) { return a - b; }); flatV.sort(function (a, b) { return a - b; });
-    var realDesc = descV.length >= 5 ? descV[descV.length >> 1] : null, realFlat = flatV.length >= 5 ? flatV[flatV.length >> 1] : (fit ? fit.flat : null);
+    var steepV = [], descV = [], flatV = [];
+    all.forEach(function (q) {
+      if (!normal(q) || q.dist <= 50 || q.took <= 0) return;
+      if (q.up / q.dist > 0.15) steepV.push(q.up / q.took);
+      if (q.down / q.dist > 0.15) descV.push(q.down / q.took);
+      if ((q.up + q.down) / q.dist < 0.04) flatV.push(q.dist / 1000 / q.took);
+    });
+    var med = function (v) { v.sort(function (a, b) { return a - b; }); return v.length >= 5 ? v[v.length >> 1] : null; };
+    var realClimb = med(steepV), realDesc = med(descV), realFlat = med(flatV) || (fit ? fit.flat : null);
     if (fit) html += '<tr><td>Your pace</td><td>flat <b>' + flat.toFixed(2) + ' km/h</b>; each 100 m of climb adds <b>' + climbMin + ' min</b> (Naismith: 10)' +
-      (T.up < 150 ? ' <span class="hint">(little climbing in this track, so this is rough)</span>' : '') + '</td></tr>';
+      (fit.descFitted ? '; each 100 m of steep descent adds <b>' + descMin + ' min</b>' : '') +
+      (T.up < 150 ? ' <span class="hint">(little climbing in this track, so this is rough)</span>' : '') +
+      (slow.length || Object.keys(terr).length ? ' <span class="hint">(from the normal stretches only)</span>' : '') + '</td></tr>';
     if (realClimb || realDesc) html += '<tr><td>Vertical speed</td><td>on steep ground (over 15 %): ' +
       (realClimb ? '<b>↑' + Math.round(realClimb / 10) * 10 + ' m/h</b> climbing' : '') + (realClimb && realDesc ? ', ' : '') +
       (realDesc ? '<b>↓' + Math.round(realDesc / 10) * 10 + ' m/h</b> descending' : '') + (realFlat ? '; on the flat ' + realFlat.toFixed(1) + ' km/h' : '') + '</td></tr>';
     if (!fit) html += '<tr><td>Your pace</td><td class="hint">Could not separate flat speed and climbing from this recording (too few points or too little variety); the overall correction below still applies.</td></tr>';
-    html += '<tr><td>Your rests</td><td>about <b>' + Math.round(restPerH) + ' min</b> per hour of walking</td></tr></table>' +
-      '<div class="btns">' +
-      (fit ? '<button id="calib-fit" title="Naismith method with your own flat speed and climb time">Use flat ' + flat.toFixed(2) + ' km/h, +' + climbMin + ' min per 100 m up, rests ' + Math.round(restPerH) + ' min/h</button>' : '') +
-      (realClimb && realDesc && realFlat ? '<button id="calib-din" title="DIN 33466: your flat speed and your vertical speeds up and down">Use DIN 33466 with your speeds: ' + (Math.round(realFlat * 4) / 4).toFixed(2) + ' km/h, ↑' + Math.round(realClimb / 10) * 10 + ', ↓' + Math.round(realDesc / 10) * 10 + ' m/h</button>' : '') +
+    html += '<tr><td>Your stops</td><td>' + (longMin >= 1 ? 'long stops (10 min or more) <b>' + Math.round(longMin) + ' min</b>; ' : '') +
+      'short stops about ' + Math.round(restPerH) + ' min per hour of walking' + (fit ? ' (catching breath, regrouping: already inside the pace above)' : '') + '</td></tr>';
+    Object.keys(terr).forEach(function (k) {
+      html += '<tr><td>' + TERRAIN[k] + '</td><td>' + fmtKm(terr[k].dist) + ' marked took ' + fmtTime(terr[k].took) + ': <b>×' + terr[k].factor.toFixed(1) + '</b> your normal time</td></tr>';
+    });
+    if (slow.length) html += '<tr><td>Slow stretches</td><td>' + slow.map(function (sl) {
+      return (rs.length > 1 ? escapeXml(sl.track) + ': ' : '') + 'km ' + (sl.km0 / 1000).toFixed(1) + '–' + (sl.end / 1000).toFixed(1) + ' took ' + fmtTime(sl.took) + ' (<b>×' + sl.factor.toFixed(1) + '</b>)';
+    }).join('<br>') + '<br><span class="hint">Left out of your pace and rests. Bundu bashing or rough? Select it on the profile (or the points on the map) and mark it, then calibrate again to measure your bundu factor.</span></td></tr>';
+    html += '</table>';
+    var extra = { rest: fit ? 0 : Math.min(40, Math.round(restPerH)), stops: Math.round(longMin / 5) * 5 };
+    if (terr.b) extra.bundu = Math.max(1, Math.min(6, round(terr.b.factor, 0.1)));
+    if (terr.r) extra.rough = Math.max(1, Math.min(3, round(terr.r.factor, 0.1)));
+    var extraTxt = (extra.rest ? ', short rests ' + extra.rest + ' min/h' : '') + (extra.stops ? ', long stops ' + extra.stops + ' min' : '') +
+      (extra.bundu ? ', bundu ×' + extra.bundu.toFixed(1) : '') + (extra.rough ? ', rough ×' + extra.rough.toFixed(1) : '');
+    html += '<div class="btns">' +
+      (fit ? '<button id="calib-fit" title="Naismith method with your own flat speed, climb and descent times">Use flat ' + flat.toFixed(2) + ' km/h, +' + climbMin + ' min per 100 m up' +
+        (fit.descFitted ? ', +' + descMin + ' min per 100 m steep down' : '') + extraTxt + '</button>' : '') +
+      (realClimb && realDesc && realFlat ? '<button id="calib-din" title="DIN 33466: your flat speed and your vertical speeds up and down">Use DIN 33466 with your speeds: ' + (Math.round(realFlat * 4) / 4).toFixed(2) + ' km/h, ↑' + Math.round(realClimb / 10) * 10 + ', ↓' + Math.round(realDesc / 10) * 10 + ' m/h' + extraTxt + '</button>' : '') +
       '<button id="calib-factor" title="Keep the current method and speeds; set the pace factor so it matches">Just set pace factor ×' + (timeCfg.factor * ratio).toFixed(2) + '</button></div>' +
       '<p class="hint">More recorded tracks (several hikes, ups and downs) give a better fit: use "Calibrate from all recorded tracks".</p>';
     box.innerHTML = html; box.hidden = false;
     $('calib-x').onclick = function () { box.hidden = true; };
     var apply = function (cfg) {
       Object.assign(timeCfg, cfg); saved.timeCfg = timeCfg; persist();
-      ['method', 'flat', 'climb', 'factor', 'rest', 'up', 'down'].forEach(function (k) { var el = $('tm-' + k); if (el) { el.value = k === 'climb' ? climbMinutes(timeCfg.climb) : timeCfg[k]; el.dispatchEvent(new Event('input')); } });
+      ['method', 'flat', 'climb', 'desc', 'factor', 'rest', 'stops', 'rough', 'bundu', 'up', 'down'].forEach(function (k) { var el = $('tm-' + k); if (el) { el.value = k === 'climb' ? climbMinutes(timeCfg.climb) : timeCfg[k]; el.dispatchEvent(new Event('input')); } });
       box.hidden = true; toast('Time estimate updated: ' + timeSummary(), 5000);
     };
-    if (fit) $('calib-fit').onclick = function () { apply({ method: 'naismith', flat: flat, climb: climbR, factor: 1, rest: Math.round(restPerH) }); };
-    if ($('calib-din')) $('calib-din').onclick = function () {
-      apply({ method: 'din', flat: Math.max(2, Math.min(7, Math.round(realFlat * 4) / 4)), up: Math.round(realClimb / 10) * 10, down: Math.round(realDesc / 10) * 10, factor: 1, rest: Math.round(restPerH) });
+    if (fit) $('calib-fit').onclick = function () {
+      apply(Object.assign({ method: 'naismith', flat: flat, climb: climbR, desc: fit.descFitted ? descMin : 0, factor: 1 }, extra));
     };
-    $('calib-factor').onclick = function () { apply({ factor: Math.max(0.6, Math.min(2, round(timeCfg.factor * ratio, 0.05))), rest: Math.round(restPerH) }); };
+    if ($('calib-din')) $('calib-din').onclick = function () {
+      apply(Object.assign({ method: 'din', flat: Math.max(2, Math.min(7, Math.round(realFlat * 4) / 4)), up: Math.round(realClimb / 10) * 10, down: Math.round(realDesc / 10) * 10, factor: 1 }, extra, { rest: 0 }));
+    };
+    $('calib-factor').onclick = function () { apply({ factor: Math.max(0.6, Math.min(2, round(timeCfg.factor * ratio, 0.05))) }); };
   }
 
   /** Naismith's climb term as minutes added per 100 m of ascent (600 m/h of 'climb time' = +10 min per 100 m). */
@@ -1482,7 +1633,9 @@
     var m = { naismith: 'Naismith', langmuir: 'Naismith + Langmuir', tobler: 'Tobler', din: 'DIN 33466' }[timeCfg.method];
     return m + ' · ' + timeCfg.flat + ' km/h' +
       (timeCfg.method === 'din' ? ' · ↑' + timeCfg.up + ' ↓' + timeCfg.down + ' m/h' : timeCfg.method === 'tobler' ? '' : ' · +' + climbMinutes(timeCfg.climb) + ' min/100 m up') +
-      (timeCfg.factor !== 1 ? ' · ×' + timeCfg.factor : '') + (timeCfg.rest ? ' · +' + timeCfg.rest + ' min/h rests' : '');
+      (timeCfg.method !== 'din' && timeCfg.method !== 'tobler' && timeCfg.desc ? ' · +' + timeCfg.desc + ' min/100 m steep down' : '') +
+      (timeCfg.factor !== 1 ? ' · ×' + timeCfg.factor : '') + (timeCfg.rest ? ' · +' + timeCfg.rest + ' min/h rests' : '') +
+      (timeCfg.stops ? ' · +' + timeCfg.stops + ' min long stops' : '');
   }
   function sectionStats(i0, i1) {
     var e = prof.e, min = Infinity, max = -Infinity;
@@ -1499,7 +1652,7 @@
     for (var i = W; i < prof.e.length; i++) { var g = Math.abs(prof.e[i] - prof.e[i - W]) / (prof.d[i] - prof.d[i - W] || 1) * 100; if (g > steep) steep = g; }
     el.innerHTML =
       '<div title="Distance"><span>Dist.</span><b>' + fmtKm(s.len) + '</b></div>' +
-      '<div title="Estimated walking time: ' + timeSummary() + ' (change under Time estimate)"><span>Time</span><b>' + fmtTime(s.time) + '</b></div>' +
+      '<div title="Estimated time: ' + timeSummary() + ' (change under Time estimate)"><span>Time</span><b>' + fmtTime(s.time + longStops()) + '</b></div>' +
       '<div title="Total ascent"><span>Ascent</span><b>&uarr;' + Math.round(s.up) + '</b></div>' +
       '<div title="Total descent"><span>Descent</span><b>&darr;' + Math.round(s.down) + '</b></div>' +
       '<div title="Highest point (m)"><span>High</span><b>' + Math.round(s.max) + '</b></div>' +
@@ -1627,9 +1780,10 @@
       hPerKm = 1 / (k * 6 * Math.exp(-3.5 * Math.abs(g / 100 + 0.05)));
     } else {
       hPerKm = 1 / c.flat + Math.max(0, g) * 10 / c.climb;
+      if (g < 0 && -g / 100 > STEEP_DOWN) hPerKm += -g * 10 / 100 * (c.desc || 0) / 60;
       if (c.method === 'langmuir' && g < 0) {
         var deg = Math.atan(-g / 100) * 180 / Math.PI, drop = -g * 10;
-        if (deg >= 5 && deg <= 12) hPerKm -= drop / 300 * (10 / 60); else if (deg > 12) hPerKm += drop / 300 * (10 / 60);
+        if (deg >= 5 && deg <= 12) hPerKm -= Math.min(drop / 300 * (10 / 60), 1 / c.flat / 3); else if (deg > 12) hPerKm += drop / 300 * (10 / 60);
       }
     }
     return 1 / (hPerKm * c.factor);
@@ -1823,6 +1977,16 @@
         s += '<path d="' + pp + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time for this line (' + escapeXml(timeSummary()) + ')</title></path>';
       }
     }
+    if (prof && prof.k && prof.k.length === n) {
+      for (var ti = 1; ti < n; ti++) {
+        var tk = prof.k[ti]; if (!tk) continue;
+        var tj = ti; while (tj + 1 < n && prof.k[tj + 1] === tk) tj++;
+        var tx0 = X(ax[ti - 1]), tx1 = X(ax[tj]);
+        s += '<rect x="' + tx0.toFixed(1) + '" y="' + m.t + '" width="' + Math.max(1, tx1 - tx0).toFixed(1) + '" height="' + h + '" fill="' + (tk === 'b' ? '#2e7d32' : '#8d6e63') +
+          '" fill-opacity="0.16"><title>' + TERRAIN[tk] + ' (×' + terrainFactor(tk) + ' time), ' + fmtKm(prof.d[tj] - prof.d[ti - 1]) + '</title></rect>';
+        ti = tj;
+      }
+    }
     if (tm) {
       tm.stops.forEach(function (st) {
         var x0 = X(ax[st.i0]), x1 = Math.max(X(ax[st.i1]), x0 + 2);
@@ -1930,7 +2094,7 @@
   /** Cumulative estimated hours at each sample of the active profile (evaluated every ~100 m, interpolated). */
   function estimateCurve() {
     var key = prof ? prof.d.length + ':' + prof.d[prof.d.length - 1] + ':' + prof.e[prof.e.length >> 1] + ':' + JSON.stringify(timeCfg) : '';
-    if (estimateCurve.cache && estimateCurve.cache.key === key) return estimateCurve.cache.v;
+    if (estimateCurve.cache && estimateCurve.cache.key === key && estimateCurve.cache.prof === prof) return estimateCurve.cache.v;
     var n = prof.d.length, est = new Array(n), stepI = Math.max(1, Math.round(100 / STEP)), prevI = 0, prevT = 0;
     est[0] = 0;
     for (var i = stepI; i < n + stepI; i += stepI) {
@@ -1939,7 +2103,10 @@
       prevI = j; prevT = tj;
       if (j === n - 1) break;
     }
-    estimateCurve.cache = { key: key, v: est };
+    // long stops (lunch): put halfway through the walking time
+    var ls = longStops();
+    if (ls) { var half = est[n - 1] / 2; for (var k2 = 0; k2 < n; k2++) if (est[k2] > half) est[k2] += ls; }
+    estimateCurve.cache = { key: key, v: est, prof: prof };
     return est;
   }
   /** Hours since the start at each sample of profile P, for a track with timestamps (null if they do not match). */
@@ -1962,7 +2129,7 @@
     var al = typeof activeLine === 'function' ? activeLine() : null;
     if (!al || !al.times || al.times.length !== pts.length || !prof || pts.length < 2) return null;
     var key = pts.length + ':' + pts[0] + ':' + pts[pts.length - 1] + ':' + prof.d.length + ':' + JSON.stringify(timeCfg);
-    if (walkedTimes.cache && walkedTimes.cache.key === key) return walkedTimes.cache.v;
+    if (walkedTimes.cache && walkedTimes.cache.key === key && walkedTimes.cache.prof === prof) return walkedTimes.cache.v;
     var t = al.times.map(function (x) { return new Date(x).getTime(); });
     if (t.some(isNaN)) return null;
     var cd = [0];
@@ -1985,7 +2152,7 @@
       } else a++;
     }
     var v2 = { walked: walked, est: est, stops: merged, t0: t[0] };
-    walkedTimes.cache = { key: key, v: v2 };
+    walkedTimes.cache = { key: key, v: v2, prof: prof };
     return v2;
   }
   function lowerBound(arr, v) { var lo = 0, hi = arr.length - 1; while (lo < hi) { var mid = (lo + hi) >> 1; if (arr[mid] < v) lo = mid + 1; else hi = mid; } return lo; }
@@ -2044,10 +2211,36 @@
       (s.avg >= 0 ? '+' : '') + s.avg.toFixed(1) + '%, ~' + fmtTime(s.time) +
       ' <button id="sel-straight" title="Replace this section with a straight line">Straighten</button>' +
       ' <button id="sel-route" title="Replace this section with a routed path">Re-route</button>' +
+      ' ' + terrainSelectHtml('sel-terrain') +
       ' <button id="sel-clear">&#x2715;</button>';
+    $('sel-terrain').onchange = function () { if (this.value) markSelection(this.value === '-' ? '' : this.value); };
     $('sel-straight').onclick = function () { replaceSelection(false); };
     $('sel-route').onclick = function () { replaceSelection(true); };
     $('sel-clear').onclick = function () { clearSelection(); };
+  }
+  function terrainSelectHtml(id) {
+    return '<select id="' + id + '" title="Mark this stretch as rough or bundu bashing: it then takes that many times as long in the time estimate (factors under Time estimate)">' +
+      '<option value="">Terrain…</option><option value="-">Normal path</option>' +
+      '<option value="r">Rough ×' + timeCfg.rough + '</option><option value="b">Bundu bashing ×' + timeCfg.bundu + '</option></select>';
+  }
+  /** Mark the stretches s0..s1 (pts[s][2]) with terrain k. */
+  function markSegments(np, s0, s1, k) { for (var j = Math.max(0, s0); j <= s1 && j < np.length - 1; j++) np[j] = withTerrain(np[j], k); }
+  function activeIsRecorded() { var al = activeLine(); return !!(al && al.times && al.times.length === pts.length); }
+  /** Mark the stretch selected on the profile. On planned lines its ends become points, so exactly that stretch is marked;
+      recorded tracks keep their points (they carry timestamps) and are marked point to point. */
+  function markSelection(k) {
+    if (!sel || !prof) return;
+    var A = prof.p[sel.a], B = prof.p[sel.b], ia = prof.vi[sel.a], ib = prof.vi[sel.b], np = pts.slice(), s0 = ia, s1 = ib;
+    snapshot();
+    if (!activeIsRecorded()) {
+      if (np[ib + 1] && dist(np[ib + 1], B) > 2 && dist(np[ib], B) > 2) np.splice(ib + 1, 0, withTerrain(B, np[ib][2]));
+      else if (dist(np[ib], B) <= 2) s1 = ib - 1;
+      if (dist(np[ia], A) > 2 && dist(np[ia + 1], A) > 2) { np.splice(ia + 1, 0, withTerrain(A, np[ia][2])); s0 = ia + 1; s1++; }
+      else if (dist(np[ia + 1], A) <= 2) s0 = ia + 1;
+    }
+    markSegments(np, s0, s1, k);
+    pts = np; changed();
+    toast(k ? TERRAIN[k] + ' marked: that stretch now counts ×' + terrainFactor(k) + ' in the time estimate.' : 'Marked as normal path.', 4000);
   }
   function clearSelection(silent) {
     sel = null; selLine.setLatLngs([]); $('pp-sel').innerHTML = '';

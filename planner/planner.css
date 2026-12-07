@@ -191,7 +191,7 @@ details.help p { margin-top: 2px; }
 .ln-ic:hover { border-color: #bbb; background: #f4f4f4; }
 .ln-ic input { margin: 0 2px 0 0; width: 12px; height: 12px; }
 
-#time-settings .slider-row { margin-left: 0; grid-template-columns: 72px 1fr 34px 58px; }
+#time-settings .slider-row { margin-left: 0; grid-template-columns: 72px 1fr 34px 62px; white-space: nowrap; }
 
 .ln .name-edit { flex: 1; min-width: 0; font-size: 13px; padding: 0 3px; }
 .ln.active .name { cursor: text; }
