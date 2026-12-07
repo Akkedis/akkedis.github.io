@@ -212,3 +212,8 @@ details.help p { margin-top: 2px; }
 .pp-view button:last-child { border-radius: 0 4px 4px 0; border-left: none; }
 .pp-view button.active { background: #1a237e; color: #fff; border-color: #1a237e; }
 .pp-head { flex-wrap: wrap; row-gap: 2px; }
+
+#chart circle.spd { cursor: pointer; }
+.pos-bar { display: inline-block; width: 40px; height: 8px; margin: 0 3px 0 6px; vertical-align: middle;
+  background: linear-gradient(90deg, rgb(253,231,37), rgb(94,201,98), rgb(33,145,140), rgb(59,82,139), rgb(68,1,84)); }
+.pp-chip select { font-size: 12px; padding: 0 2px; }

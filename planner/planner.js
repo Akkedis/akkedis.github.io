@@ -1497,16 +1497,17 @@
         while (b + 1 < n && dist(P[a], P[b + 1]) <= 25 && Math.abs(es[b + 1] - es[a]) <= 8) b++;
         if (b > a && (t[b] - t[a]) / 1000 >= 120) { for (var q = a + 1; q <= b; q++) stop[q] = 1; a = b; } else a++;
       }
-      var out = [], i0 = 0, dd = 0, mv = 0;
+      var out = [], i0 = 0, dd = 0, mv = 0, cumD = 0;
       for (var i = 1; i < n; i++) {
         var seg = dist(P[i - 1], P[i]), dt = (t[i] - t[i - 1]) / 3600000;
+        cumD += seg;
         if (!(dt >= 0)) continue;
         if (!stop[i]) { dd += seg; mv += dt; }
         if (dd >= 100 || i === n - 1) {
           var dh = es[i] - es[i0];
           if (dd >= 50 && mv > 20 / 3600) {
             var v = dd / 1000 / mv, g = dh / dd * 100;
-            if (v < 10 && Math.abs(g) < 80) out.push({ g: g, v: v, d: dd });
+            if (v < 10 && Math.abs(g) < 80) out.push({ g: g, v: v, d: dd, a: i0, b: i, at: cumD / 1000 });
           }
           i0 = i; dd = 0; mv = 0;
         }
@@ -1516,6 +1517,55 @@
     });
     return null;
   }
+  var speedState = null, speedHL = L.layerGroup().addTo(map), speedHLDot = null;
+  /** Light yellow at the start of a track to dark purple at the end. */
+  function posColor(f) {
+    var stops = [[253, 231, 37], [94, 201, 98], [33, 145, 140], [59, 82, 139], [68, 1, 84]];
+    f = Math.max(0, Math.min(1, f)) * (stops.length - 1);
+    var i = Math.min(stops.length - 2, Math.floor(f)), t = f - i, a = stops[i], b = stops[i + 1];
+    return 'rgb(' + [0, 1, 2].map(function (k) { return Math.round(a[k] + (b[k] - a[k]) * t); }).join(',') + ')';
+  }
+  /** Show piece k of series si on the map (and enlarge its dot); zoom there if asked. si < 0 clears. */
+  function speedHighlight(si, k, zoom) {
+    speedHL.clearLayers();
+    if (speedHLDot) { speedHLDot.setAttribute('r', 3); speedHLDot.setAttribute('stroke', 'transparent'); speedHLDot.setAttribute('stroke-width', 7); speedHLDot = null; }
+    var st = speedState;
+    if (!st) return;
+    if (si < 0) { st.tip.hidden = true; return; }
+    var sr = st.series[si], q = sr && sr.p && sr.p[k];
+    if (!q) return;
+    var seg = sr.pts.slice(q.a, q.b + 1);
+    L.polyline(seg, { color: '#000', weight: 11, opacity: 0.55, interactive: false }).addTo(speedHL);
+    L.polyline(seg, { color: '#ffeb3b', weight: 6, opacity: 1, interactive: false }).addTo(speedHL);
+    var dot = chartEl.querySelector('circle.spd[data-s="' + si + '"][data-k="' + k + '"]');
+    if (dot) {
+      dot.setAttribute('r', 6); dot.setAttribute('stroke', '#000'); dot.setAttribute('stroke-width', 1.5); speedHLDot = dot;
+      dot.parentNode.appendChild(dot);      // on top of the others
+      st.tip.textContent = sr.name + ': ' + (q.g > 0 ? '+' : '') + Math.round(q.g) + '% · ' + q.v.toFixed(1) + ' km/h · at ' + q.at.toFixed(1) + ' km' + (zoom ? '' : ' (click to zoom there)');
+      st.tip.hidden = false;
+      var cx = +dot.getAttribute('cx'), vb = chartEl.querySelector('svg').viewBox.baseVal, scale = chartEl.clientWidth / vb.width;
+      st.tip.style.left = Math.min(chartEl.clientWidth - st.tip.offsetWidth - 4, Math.max(4, cx * scale + 10)) + 'px';
+    }
+    if (zoom) map.fitBounds(L.latLngBounds(seg).pad(1.5), { maxZoom: 17 });
+  }
+  // the other way: in the Speed vs slope view, hovering a track on the map highlights the matching dot
+  var speedMapTimer = null;
+  map.on('mousemove', function (e) {
+    if ((saved.ppView || 'profile') !== 'speed' || !speedState || $('profile-panel').classList.contains('collapsed')) return;
+    if (speedMapTimer) return;
+    speedMapTimer = setTimeout(function () { speedMapTimer = null; }, 60);
+    var cp = e.containerPoint, best = null;
+    speedState.series.forEach(function (sr, si) {
+      (sr.p || []).forEach(function (q, k) {
+        var mid = sr.pts[Math.round((q.a + q.b) / 2)]; if (!mid) return;
+        var dpx = map.latLngToContainerPoint(mid).distanceTo(cp);
+        if (dpx < 18 && (!best || dpx < best.d)) best = { d: dpx, si: si, k: k };
+      });
+    });
+    if (best) speedHighlight(best.si, best.k, false);
+    else if (speedHLDot) speedHighlight(-1);
+  });
+
   /** Moving speed (km/h) the current time settings assume on a slope of g %. */
   function modelSpeed(g) {
     var c = timeCfg, hPerKm;
@@ -1556,9 +1606,12 @@
     s += '<text x="' + (m.l + 4) + '" y="' + (m.t + 11) + '" font-size="11" fill="#666">km/h</text>';
     s += '<text x="' + (m.l + w - 4) + '" y="' + (m.t + h - 4) + '" font-size="11" fill="#999" text-anchor="end">steeper up →</text><text x="' + (m.l + 4) + '" y="' + (m.t + h - 4) + '" font-size="11" fill="#999">← steeper down</text>';
     // dots, then each track's median per 5 % band, then the model
-    series.forEach(function (sr) {
-      (sr.p || []).forEach(function (q) {
-        s += '<circle cx="' + X(q.g).toFixed(1) + '" cy="' + Y(q.v).toFixed(1) + '" r="2.6" fill="' + sr.color + '" fill-opacity="0.4"><title>' + escapeXml(sr.name) + ': ' + Math.round(q.g) + '% · ' + q.v.toFixed(1) + ' km/h</title></circle>';
+    var byPos = saved.speedColor === 'position';
+    series.forEach(function (sr) { sr.len = sr.p && sr.p.length ? sr.p[sr.p.length - 1].at : 0; });
+    series.forEach(function (sr, si) {
+      (sr.p || []).forEach(function (q, k) {
+        var fill = byPos ? posColor(q.at / (sr.len || 1)) : sr.color;
+        s += '<circle class="spd" data-s="' + si + '" data-k="' + k + '" cx="' + X(q.g).toFixed(1) + '" cy="' + Y(q.v).toFixed(1) + '" r="3" fill="' + fill + '" fill-opacity="' + (byPos ? 0.85 : 0.45) + '" stroke="transparent" stroke-width="7"></circle>';
       });
     });
     series.forEach(function (sr) {
@@ -1582,6 +1635,19 @@
     });
     var ms = document.createElement('span'); ms.className = 'pp-chip'; ms.title = timeSummary();
     ms.innerHTML = '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>model'; lg.appendChild(ms);
+    // colour choice, and the link between dots and the map
+    var cs = document.createElement('label'); cs.className = 'pp-chip'; cs.title = 'Colour the dots by track, or by how far along the track they are (light: start, dark: end)';
+    cs.innerHTML = 'Dots <select><option value="track">by track</option><option value="position">by position</option></select>' +
+      (byPos ? ' <i class="pos-bar"></i>start\u2192end' : '');
+    cs.querySelector('select').value = byPos ? 'position' : 'track';
+    cs.querySelector('select').onchange = function () { saved.speedColor = this.value; persist(); drawChart(); };
+    lg.appendChild(cs);
+    var tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true; chartEl.appendChild(tip);
+    speedState = { series: series, tip: tip };
+    var svg = chartEl.querySelector('svg');
+    svg.addEventListener('mouseover', function (e) { var c = e.target.closest && e.target.closest('circle.spd'); if (c) speedHighlight(+c.dataset.s, +c.dataset.k, false); });
+    svg.addEventListener('mouseout', function (e) { if (e.target.closest && e.target.closest('circle.spd')) speedHighlight(-1); });
+    svg.addEventListener('click', function (e) { var c = e.target.closest && e.target.closest('circle.spd'); if (c) speedHighlight(+c.dataset.s, +c.dataset.k, true); });
   }
 
   function drawChart() {
@@ -1590,7 +1656,8 @@
     document.querySelectorAll('.pp-view button').forEach(function (b) { b.classList.toggle('active', b.dataset.v === view); });
     if ($('pp-cmp-wrap')) $('pp-cmp-wrap').hidden = true;
     var gl = document.querySelector('.pp-head .legend'); if (gl) gl.style.display = view === 'speed' ? 'none' : '';
-    if (view === 'speed') { chartEl.innerHTML = ''; cg = null; if (W && H) drawSpeedChart(W, H); return; }
+    if (view !== 'speed') { speedState = null; speedHL.clearLayers(); speedHLDot = null; }
+    if (view === 'speed') { chartEl.innerHTML = ''; cg = null; speedState = null; speedHLDot = null; if (W && H) drawSpeedChart(W, H); return; }
     chartEl.innerHTML = '';
     cg = null;
     var extra = profileOverlays();
@@ -1600,26 +1667,30 @@
       return;
     }
     var tm = prof && prof.d.length ? walkedTimes() : null;     // the line being edited is a recording: walked vs estimated time
-    var timed = extra.filter(function (o) { return o.walked; }), anyTime = !!tm || timed.length > 0;
+    var timed = extra.filter(function (o) { return o.walked; });
+    // horizontal axis: distance, effort km, or time (walked for recordings, estimated for a plan)
+    var nAct = prof ? prof.d.length : 0;
+    var mode = extra.length || tm ? cmpMode() : 'distance';
+    if (mode === 'location' && (!nAct || !extra.length)) mode = 'distance';
+    if (mode === 'time' && !nAct && !timed.length) mode = 'distance';
+    var anyTime = mode !== 'time' && (!!tm || timed.length > 0);
     var m = { l: 44, r: anyTime ? 44 : 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
     // a planned line compared with recorded overlay tracks: show the plan's estimate too
     var planEst = !tm && timed.length && prof && prof.d.length ? estimateCurve() : null;
     if (tm || planEst) {
       var lg = $('pp-lines'), sp = document.createElement('span');
       sp.className = 'pp-chip'; sp.title = 'Right-hand axis: hours since the start';
-      sp.innerHTML = (tm ? '<i style="background:#1a237e"></i>walked time ' : '') + '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>estimate';
+      sp.innerHTML = (tm && mode !== 'time' ? '<i style="background:#1a237e"></i>walked time ' : '') + '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>estimate';
       lg.appendChild(sp);
     }
     var d = prof ? prof.d : [], e = prof ? prof.e : [], n = d.length;
-    // horizontal axis: distance, or effort km; other lines lined up by effort, location or distance
-    var mode = extra.length ? cmpMode() : 'distance';
-    if (mode === 'location' && !n) mode = 'distance';
-    var ax = mode === 'effort' && n ? effortArray(prof) : d, total = n ? ax[n - 1] : 0;
-    $('pp-cmp-wrap').hidden = !extra.length;
+    var ax = mode === 'effort' && n ? effortArray(prof) : mode === 'time' && n ? (tm ? tm.walked : estimateCurve()) : d, total = n ? ax[n - 1] : 0;
+    $('pp-cmp-wrap').hidden = !(extra.length || tm);
+    var timeOpt = $('pp-cmp').querySelector('option[value=time]'); if (timeOpt) timeOpt.disabled = !(tm || timed.length);
     var lo = Infinity, hi = -Infinity;
     for (var i = 0; i < n; i++) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
     extra.forEach(function (o) {
-      o.x = mode === 'effort' ? effortArray(o.src) : mode === 'location' ? locationArray(o) : o.d;
+      o.x = mode === 'effort' ? effortArray(o.src) : mode === 'location' ? locationArray(o) : mode === 'time' ? (o.walked || o.d.map(function () { return NaN; })) : o.d;
       // walked time: by location, counted from where the track joins this line (either direction)
       o.tw = o.walked;
       if (o.walked && mode === 'location') {
@@ -1628,7 +1699,7 @@
         var tRef = kMin >= 0 ? o.walked[kMin] : 0;
         o.tw = o.walked.map(function (t, k) { return isFinite(o.x[k]) ? Math.abs(t - tRef) : NaN; });
       }
-      if (mode !== 'location') total = Math.max(total, o.x[o.x.length - 1]);
+      if (mode !== 'location' && isFinite(o.x[o.x.length - 1])) total = Math.max(total, o.x[o.x.length - 1]);
       for (var q = 0; q < o.e.length; q++) if (mode !== 'location' || isFinite(o.x[q])) { if (o.e[q] < lo) lo = o.e[q]; if (o.e[q] > hi) hi = o.e[q]; }
     });
     if (!isFinite(lo)) { lo = 0; hi = 100; }
@@ -1640,9 +1711,9 @@
     var ys = niceStep(hi - lo, Math.max(2, Math.floor(h / 35)));
     for (var yv = Math.ceil(lo / ys) * ys; yv <= hi; yv += ys)
       s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(yv) + '" y2="' + Y(yv) + '" stroke="#eee"/><text x="' + (m.l - 4) + '" y="' + (Y(yv) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + yv + '</text>';
-    var xs = niceStep(total, Math.max(2, Math.floor(w / 80)));
+    var xs = mode === 'time' ? [0.25, 0.5, 1, 2, 3, 4, 6, 12].filter(function (st) { return total / st <= Math.max(2, Math.floor(w / 70)); })[0] || 12 : niceStep(total, Math.max(2, Math.floor(w / 80)));
     for (var xv = 0; xv <= total + 1e-6; xv += xs)
-      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (mode === 'effort' ? +(xv / 1000).toFixed(1) + ' ekm' : total < 2000 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
+      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (mode === 'time' ? fmtTime(xv) : mode === 'effort' ? +(xv / 1000).toFixed(1) + ' ekm' : total < 2000 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
     // gradient-coloured fill, in ~50 m (at least 1 px) bins
     var bin = Math.max(5, Math.ceil(total / w / STEP));
     for (var a = 0; a < n - 1; a += bin) {
@@ -1654,6 +1725,11 @@
     var path = '';
     for (var j = 0; j < n; j++) path += (j ? 'L' : 'M') + X(ax[j]).toFixed(1) + ',' + Y(e[j]).toFixed(1);
     if (n) s += '<path d="' + path + '" fill="none" stroke="#333" stroke-width="1.2"/>';
+    if (mode === 'time' && tm) {
+      var ep = '';
+      for (var qe = 0; qe < n; qe++) ep += (qe ? 'L' : 'M') + X(tm.est[qe]).toFixed(1) + ',' + Y(e[qe]).toFixed(1);
+      s += '<path d="' + ep + '" fill="none" stroke="#1a237e" stroke-width="1.6" stroke-dasharray="5 4"><title>Where the estimate (' + escapeXml(timeSummary()) + ') would have you at each time</title></path>';
+    }
     // other lines ticked "Profile", drawn on the same distance axis
     extra.forEach(function (o) {
       var stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
@@ -1687,10 +1763,12 @@
         var x0 = X(ax[st.i0]), x1 = Math.max(X(ax[st.i1]), x0 + 2);
         s += '<rect x="' + x0.toFixed(1) + '" y="' + m.t + '" width="' + (x1 - x0).toFixed(1) + '" height="' + h + '" fill="#1a237e" fill-opacity="0.13"><title>Stopped ' + Math.round(st.min) + ' min</title></rect>';
       });
-      var pw = '', pe = '';
-      for (var q = 0; q < n; q++) { pw += (q ? 'L' : 'M') + X(ax[q]).toFixed(1) + ',' + TY(tm.walked[q]).toFixed(1); pe += (q ? 'L' : 'M') + X(ax[q]).toFixed(1) + ',' + TY(tm.est[q]).toFixed(1); }
-      s += '<path d="' + pe + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time (' + escapeXml(timeSummary()) + ')</title></path>';
-      s += '<path d="' + pw + '" fill="none" stroke="#1a237e" stroke-width="2"><title>Walked time (recorded)</title></path>';
+      if (mode !== 'time') {        // by time, the horizontal axis already is the walked time
+        var pw = '', pe = '';
+        for (var q = 0; q < n; q++) { pw += (q ? 'L' : 'M') + X(ax[q]).toFixed(1) + ',' + TY(tm.walked[q]).toFixed(1); pe += (q ? 'L' : 'M') + X(ax[q]).toFixed(1) + ',' + TY(tm.est[q]).toFixed(1); }
+        s += '<path d="' + pe + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time (' + escapeXml(timeSummary()) + ')</title></path>';
+        s += '<path d="' + pw + '" fill="none" stroke="#1a237e" stroke-width="2"><title>Walked time (recorded)</title></path>';
+      }
     }
     s += '<rect id="ch-sel" y="' + m.t + '" height="' + h + '" fill="#1565c0" fill-opacity="0.15" width="0"/>';
     s += '<line id="ch-x" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#1565c0" visibility="hidden"/>';
