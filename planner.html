@@ -75,9 +75,9 @@
 
     <section>
       <h3>My scanned maps</h3>
-      <p class="hint">Georeference a scan or photo of a paper map (e.g. Slingsby). Images stay in this browser only; nothing is uploaded.</p>
+      <p class="hint">Add your own maps: GeoTIFFs (e.g. Slingsby digital maps) line up automatically; plain scans or photos are placed with a few control points. Maps stay in this browser only and are never uploaded.</p>
       <div class="btns">
-        <label class="btn">&#x2795; Add map image<input id="gr-add" type="file" accept="image/*" hidden></label>
+        <label class="btn" title="GeoTIFF maps (e.g. Slingsby) are placed automatically. For a JPEG/PNG with a world file (.jgw/.pgw/.wld) select both files together. Anything else is placed with control points.">&#x2795; Add map<input id="gr-add" type="file" accept="image/*,.tif,.tiff,.tfw,.jgw,.pgw,.wld,.prj,.xml" multiple hidden></label>
         <label class="btn" title="Load control points saved with Export">&#x1F4E5; Import points<input id="gr-import" type="file" accept=".json" hidden></label>
       </div>
       <ul id="gr-list" class="list"></ul>
@@ -132,6 +132,7 @@
 </div>
 
 <script src="planner/planner.js"></script>
+<script src="planner/raster.js"></script>
 <script src="planner/georef.js"></script>
 </body>
 </html>

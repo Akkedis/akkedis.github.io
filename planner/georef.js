@@ -23,7 +23,8 @@
     });
   }
   function save(rec) {
-    var clean = { id: rec.id, name: rec.name, blob: rec.blob, w: rec.w, h: rec.h, gcps: rec.gcps, opacity: rec.opacity, visible: rec.visible };
+    var clean = { id: rec.id, name: rec.name, kind: rec.kind || 'image', blob: rec.blob, side: rec.side || null, w: rec.w, h: rec.h,
+                  gcps: rec.gcps || [], opacity: rec.opacity, visible: rec.visible };
     return tx('readwrite', function (st) { st.put(clean); }).catch(function (e) { P.toast('Could not save map: ' + e.message, 6000); });
   }
 
@@ -66,6 +67,13 @@
   }
 
   function updateOverlay(rec) {
+    if (rec.kind === 'raster') {
+      if (!rec.layer) return;
+      rec.layer.setOpacity(rec.opacity);
+      if (rec.visible && !map.hasLayer(rec.layer)) { rec.layer.addTo(map); prepareLayer(rec); }
+      if (!rec.visible && map.hasLayer(rec.layer)) map.removeLayer(rec.layer);
+      return;
+    }
     var f = fit(rec.gcps);
     rec.fit = f;
     if (!f) { if (rec.overlay) { map.removeLayer(rec.overlay); rec.overlay = null; } return; }
@@ -82,23 +90,32 @@
     var ul = $('gr-list'); ul.innerHTML = '';
     maps.forEach(function (rec) {
       var li = document.createElement('li');
+      var isRaster = rec.kind === 'raster';
       li.innerHTML = '<div class="li-top"><input type="checkbox" title="Show on map"><span class="name"></span></div>' +
+        (isRaster ? '<div class="hint" style="margin:2px 0">Georeferenced automatically' + (rec.crsName ? ' (' + rec.crsName + ')' : '') + (rec.status ? ' &middot; ' + rec.status : '') + '</div>' : '') +
         '<input type="range" min="0" max="1" step="0.05" title="Opacity">' +
-        '<div class="li-btns"><button data-a="edit">Control points (' + rec.gcps.length + ')</button><button data-a="zoom">Zoom</button>' +
-        '<button data-a="export" title="Save the control points as a small JSON file">Export points</button><button data-a="del">Delete</button></div>';
+        '<div class="li-btns">' + (isRaster ? '' : '<button data-a="edit">Control points (' + rec.gcps.length + ')</button>') + '<button data-a="zoom">Zoom</button>' +
+        (isRaster ? '' : '<button data-a="export" title="Save the control points as a small JSON file">Export points</button>') + '<button data-a="del">Delete</button></div>';
       li.querySelector('.name').textContent = rec.name;
+      li.title = rec.name;
       var cb = li.querySelector('input[type=checkbox]'), rg = li.querySelector('input[type=range]');
-      cb.checked = rec.visible; cb.disabled = rec.gcps.length < 2;
+      cb.checked = rec.visible; cb.disabled = isRaster ? !rec.layer : rec.gcps.length < 2;
       rg.value = rec.opacity;
       cb.onchange = function () { rec.visible = cb.checked; updateOverlay(rec); save(rec); };
-      rg.oninput = function () { rec.opacity = +rg.value; if (rec.overlay) rec.overlay.setOpacity(rec.opacity); if (editing === rec) $('gr-opacity').value = rec.opacity; };
+      rg.oninput = function () {
+        rec.opacity = +rg.value;
+        if (rec.overlay) rec.overlay.setOpacity(rec.opacity);
+        if (rec.layer) rec.layer.setOpacity(rec.opacity);
+        if (editing === rec) $('gr-opacity').value = rec.opacity;
+      };
       rg.onchange = function () { save(rec); };
-      li.querySelector('[data-a=edit]').onclick = function () { openEditor(rec); };
+      if (!isRaster) li.querySelector('[data-a=edit]').onclick = function () { openEditor(rec); };
       li.querySelector('[data-a=zoom]').onclick = function () {
+        if (isRaster) { if (rec.raster) map.fitBounds(L.latLngBounds(rec.raster.cornerLatLngs)); return; }
         if (!rec.fit) { P.toast('Add at least 2 control points first.'); return; }
         map.fitBounds(L.latLngBounds([rec.fit.T(0, 0), rec.fit.T(rec.w, 0), rec.fit.T(0, rec.h), rec.fit.T(rec.w, rec.h)]));
       };
-      li.querySelector('[data-a=export]').onclick = function () {
+      if (!isRaster) li.querySelector('[data-a=export]').onclick = function () {
         var data = JSON.stringify({ type: 'planner-georef', name: rec.name, width: rec.w, height: rec.h, gcps: rec.gcps }, null, 1);
         var a = document.createElement('a');
         a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
@@ -109,7 +126,8 @@
         if (!confirm('Delete "' + rec.name + '" from this browser?')) return;
         if (editing === rec) closeEditor();
         if (rec.overlay) map.removeLayer(rec.overlay);
-        URL.revokeObjectURL(rec.url);
+        if (rec.layer) map.removeLayer(rec.layer);
+        if (rec.url) URL.revokeObjectURL(rec.url);
         maps.splice(maps.indexOf(rec), 1);
         tx('readwrite', function (st) { st.delete(rec.id); });
         renderList();
@@ -119,28 +137,82 @@
   }
 
   function addRecord(rec) {
+    maps.push(rec);
+    if (rec.kind === 'raster') return openRaster(rec);
     rec.url = URL.createObjectURL(rec.blob);
-    maps.push(rec); updateOverlay(rec);
+    updateOverlay(rec);
+    return Promise.resolve(rec);
+  }
+  /** GeoTIFF / world-file maps: open the file and show it as a tiled layer. */
+  function openRaster(rec) {
+    var file = rec.blob instanceof File ? rec.blob : new File([rec.blob], rec.name, { type: rec.blob.type });
+    return Raster.open(file, rec.side || {}).then(function (r) {
+      if (!r.georef) throw new Error(r.georefError || 'no georeferencing found');
+      rec.raster = r; rec.crsName = r.crsName; rec.w = r.w; rec.h = r.h;
+      rec.layer = new Raster.Layer(r, { opacity: rec.opacity });
+      updateOverlay(rec); renderList();
+      return rec;
+    }).catch(function (e) { rec.status = 'could not open: ' + e.message; renderList(); throw e; });
+  }
+  function prepareLayer(rec) {
+    if (rec.prepared) return;
+    rec.prepared = true;
+    rec.status = 'preparing…'; renderList();
+    rec.layer.prepare(function (f) { rec.status = 'preparing ' + Math.round(f * 100) + '%'; renderList(); })
+      .then(function () { rec.status = ''; renderList(); });
   }
 
   // load stored maps
   tx('readonly', function (st) { return st.getAll(); }).then(function (all) {
-    (all || []).forEach(addRecord); renderList();
+    (all || []).forEach(function (rec) { addRecord(rec).catch(function () {}); }); renderList();
   }).catch(function () { /* IndexedDB unavailable (private mode) */ });
 
+  function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+  var SIDE_EXT = /\.(tfw|tifw|jgw|jpgw|pgw|pngw|wld|gfw|prj|aux\.xml)$/i;
+  function baseName(n) { return n.replace(/\.aux\.xml$/i, '').replace(/\.[^.]+$/, '').toLowerCase(); }
+
   $('gr-add').onchange = function () {
-    var f = this.files[0]; this.value = '';
-    if (!f) return;
-    var url = URL.createObjectURL(f), img = new Image();
-    img.onload = function () {
-      var rec = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name: f.name, blob: f,
-        w: img.naturalWidth, h: img.naturalHeight, gcps: [], opacity: 0.7, visible: true };
-      URL.revokeObjectURL(url);
-      addRecord(rec); save(rec); renderList(); openEditor(rec);
-    };
-    img.onerror = function () { P.toast('That image could not be opened.'); };
-    img.src = url;
+    var files = Array.prototype.slice.call(this.files); this.value = '';
+    var images = files.filter(function (f) { return !SIDE_EXT.test(f.name); });
+    if (!images.length) { P.toast('Choose the map image itself (.tif, .jpg, .png), together with any side files.', 6000); return; }
+    images.forEach(function (f) {
+      var sides = files.filter(function (s) { return SIDE_EXT.test(s.name) && baseName(s.name) === baseName(f.name); });
+      Promise.all(sides.map(function (s) {
+        var ext = /\.aux\.xml$/i.test(s.name) ? 'aux.xml' : s.name.split('.').pop().toLowerCase().replace(/^(tifw)$/, 'tfw').replace(/^(jpgw)$/, 'jgw').replace(/^(pngw)$/, 'pgw');
+        return s.text().then(function (t) { return [ext, t]; });
+      })).then(function (pairs) {
+        var side = {}; pairs.forEach(function (p) { side[p[0]] = p[1]; });
+        P.toast('Opening ' + f.name + '…', 3000);
+        return Raster.open(f, side).then(function (r) {
+          if (r.georef) {
+            var rec = { id: newId(), name: f.name, kind: 'raster', blob: f, side: side, opacity: 0.85, visible: true, gcps: [] };
+            return addRecord(rec).then(function () {
+              save(rec); renderList();
+              map.fitBounds(L.latLngBounds(r.cornerLatLngs));
+              P.toast(f.name + ' placed automatically (' + r.crsName + ').', 5000);
+            });
+          }
+          // no usable georeferencing: fall back to control points
+          if (r.georefError) P.toast(f.name + ': ' + r.georefError + '. You can place it with control points instead.', 8000);
+          return toDisplayable(f, r).then(function (blob) {
+            var rec = { id: newId(), name: f.name, kind: 'image', blob: blob, w: r.w, h: r.h, gcps: [], opacity: 0.7, visible: true };
+            return addRecord(rec).then(function () { save(rec); renderList(); openEditor(rec); });
+          });
+        });
+      }).catch(function (e) { P.toast('Could not open ' + f.name + ': ' + e.message, 8000); });
+    });
   };
+  /** Browsers cannot show TIFFs directly: render one to a PNG (at most 8000 px across) for the control-point workflow. */
+  function toDisplayable(file, r) {
+    if (!/\.tiff?$/i.test(file.name)) return Promise.resolve(file);
+    var f = Math.max(1, Math.ceil(Math.max(r.w, r.h) / 8000));
+    var p = f === 1 ? r.source.window(0, 0, r.w, r.h).then(function (reg) { return reg.canvas; })
+                    : r.source.overviews([f]).then(function (o) { return o[0].canvas; });
+    return p.then(function (c) {
+      r.w = c.width; r.h = c.height;
+      return new Promise(function (res) { c.toBlob(res, 'image/png'); });
+    });
+  }
 
   $('gr-import').onchange = function () {
     var f = this.files[0]; this.value = '';
