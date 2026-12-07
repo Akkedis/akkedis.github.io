@@ -66,9 +66,22 @@
       <label class="row">City of Cape Town
         <select id="coct-year"></select>
       </label>
+      <label class="row">CD:NGI aerial
+        <select id="ngi-mosaic"></select>
+      </label>
       <label class="row">Esri Wayback
         <select id="wayback"><option>Loading&hellip;</option></select>
       </label>
+      <label class="row" title="Strava's global heatmap, as a reference layer. Detailed tiles load if you are logged in to Strava in this browser; otherwise a lower-detail public version is shown.">Strava heatmap
+        <select id="strava-activity">
+          <option value="all">All activities</option>
+          <option value="run">On foot (run, walk, hike)</option>
+          <option value="ride">Cycling</option>
+          <option value="winter">Winter sports</option>
+          <option value="water">Water sports</option>
+        </select>
+      </label>
+      <p id="strava-note" class="hint"></p>
       <button id="dates-tool" title="Click the map to see when Esri and Bing imagery there was captured">&#x1F4C5; Imagery dates here&hellip;</button>
       <p class="hint">Choose the layer itself in the layer menu (top right). The year pickers change what those layers show.</p>
     </section>

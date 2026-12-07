@@ -34,10 +34,81 @@
   var COCT_URL = 'https://cityimg.capetown.gov.za/erdas-iws/ogc/wms/GeoSpatial%20Datasets';
   var COCT_BOUNDS = L.latLngBounds([-34.37, 18.29], [-33.46, 19.09]);
 
-  var esriImagery = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-    attribution: ESRI_ATTR, maxZoom: 22, maxNativeZoom: 19 });
-  var wayback = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-    attribution: ESRI_ATTR + ' (Wayback archive)', maxZoom: 22, maxNativeZoom: 19 });
+  // ---- tile layers that keep zooming into the last real imagery when a provider runs out of detail ----
+  // When a tile is missing (404) or is a provider's "no imagery" placeholder, the tile at the next lower zoom is
+  // fetched and enlarged instead, up to maxFallback levels.
+  function tileUrl(layer, c) {
+    if (layer.getTileUrl !== L.TileLayer.prototype.getTileUrl) return layer.getTileUrl(c);   // e.g. Bing quadkeys
+    return L.Util.template(layer._url, L.extend({ s: layer._getSubdomain(c), x: c.x, y: c.y, z: c.z, r: '' }, layer.options));
+  }
+  /** Fill `tile` (a div) with the image for coords, falling back to lower zooms. urlAt(c) may return null to skip a level. */
+  function fallbackTile(layer, coords, done, opts) {
+    var tile = document.createElement('div'), img = document.createElement('img');
+    var ts = layer.getTileSize(), d = Math.max(0, coords.z - (opts.maxNative || coords.z)), tries = 0;
+    tile.style.overflow = 'hidden';
+    img.alt = ''; img.setAttribute('role', 'presentation'); img.style.position = 'absolute';
+    img.style.maxWidth = 'none';
+    tile.appendChild(img);
+    var objectUrl = null;
+    function place() {
+      var f = 1 << d, cx = coords.x >> d, cy = coords.y >> d;
+      img.style.width = ts.x * f + 'px'; img.style.height = ts.y * f + 'px';
+      img.style.left = -(coords.x - (cx << d)) * ts.x + 'px'; img.style.top = -(coords.y - (cy << d)) * ts.y + 'px';
+      return { x: cx, y: cy, z: coords.z - d };
+    }
+    function load() {
+      var c = place(), url = opts.urlAt(c, d);
+      if (!url) { fail(); return; }
+      if (opts.isBlank) {
+        // providers that answer "no imagery" with a placeholder picture: inspect the response first
+        fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(function (b) {
+          if (opts.isBlank(b)) throw new Error('placeholder');
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          img.src = objectUrl = URL.createObjectURL(b);
+        }).catch(fail);
+      } else img.src = url;
+    }
+    function fail() {
+      tries++;
+      if (tries <= (opts.maxFallback || 5) && coords.z - d > (opts.minZoom || 1)) { d++; load(); }
+      else done(new Error('no imagery'), tile);
+    }
+    img.onload = function () { done(null, tile); };
+    img.onerror = fail;
+    load();
+    return tile;
+  }
+  var FallbackTileLayer = L.TileLayer.extend({
+    options: { maxFallback: 5, isBlank: null },
+    createTile: function (coords, done) {
+      var self = this;
+      return fallbackTile(this, coords, done, {
+        maxFallback: this.options.maxFallback, isBlank: this.options.isBlank,
+        urlAt: function (c) { return tileUrl(self, c); }
+      });
+    }
+  });
+
+  var esriImagery = new FallbackTileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false', {
+    attribution: ESRI_ATTR, maxZoom: 22, maxNativeZoom: 21 });
+  var wayback = new FallbackTileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false', {
+    attribution: ESRI_ATTR + ' (Wayback archive)', maxZoom: 22, maxNativeZoom: 21 });
+
+  // ---- CD:NGI aerial mosaics (WMS), with a picker ----
+  var NGI_WMS = 'https://bp-cdngiapollo.dlrrd.gov.za/erdas-iws/ogc/wms/CDNGI_IMAGERY_MOSAICS';
+  var NGI_MOSAICS = [
+    ['CDNGI_Imagery_25cm_MOSAIC_Western_Cape_2021', 'Western Cape 2021 (25 cm)', [[-34.86, 17.14], [-29.99, 24.51]]],
+    ['CDNGI_Imagery_25cm_MOSAIC_KZN_2023', 'KwaZulu-Natal 2023 (25 cm)', [[-31.11, 28.84], [-26.79, 32.91]]],
+    ['CDNGI_Imagery_25cm_MOSAIC_Free_State_2023', 'Free State 2023 (25 cm)', [[-30.71, 24.29], [-26.64, 29.81]]],
+    ['CDNGI_Imagery_25cm_MOSAIC_Mpumalanga_2024', 'Mpumalanga 2024 (25 cm)', [[-27.56, 28.19], [-23.93, 32.06]]],
+    ['CDNGI_Imagery_25cm_MOSAIC_Limpopo_2024', 'Limpopo 2024 (25 cm)', [[-25.46, 26.39], [-22.09, 31.91]]],
+    ['CDNGI_Imagery_25cm_MOSAIC_Gauteng_2024', 'Gauteng 2024 (25 cm)', [[-26.96, 27.14], [-25.09, 29.11]]],
+    ['CDNGI_Imagery_25cm_MOSAIC_North_West_2021', 'North West 2021 (25 cm)', [[-28.16, 22.59], [-24.59, 28.31]]],
+    ['CDNGI_Imagery_50cm_MOSAIC', 'National mosaic (50 cm, older)', [[-34.86, 16.44], [-22.09, 32.91]]]
+  ];
+  var ngiAerial = L.tileLayer.wms(NGI_WMS, {
+    layers: NGI_MOSAICS[0][0], format: 'image/jpeg', version: '1.3.0', tileSize: 512, maxZoom: 22,
+    bounds: L.latLngBounds(NGI_MOSAICS[0][2]), attribution: 'Aerial imagery ' + NGI_ATTR });
   var coct = L.tileLayer.wms(COCT_URL, {
     layers: 'Aerial Imagery_Aerial Imagery 2026Jan', format: 'image/jpeg', version: '1.3.0',
     tileSize: 512, maxZoom: 22, bounds: COCT_BOUNDS,
@@ -52,10 +123,11 @@
     'City of Cape Town aerial': coct,
     'Esri World Imagery (latest)': esriImagery,
     'Esri Wayback (pick date)': wayback,
-    'Google Satellite': L.tileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
-      subdomains: ['mt0', 'mt1', 'mt2', 'mt3'], maxZoom: 22, maxNativeZoom: 20, attribution: 'Imagery &copy; Google' }),
+    'Google Satellite': new FallbackTileLayer('https://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+      subdomains: ['mt0', 'mt1', 'mt2', 'mt3'], maxZoom: 22, maxNativeZoom: 21, attribution: 'Imagery &copy; Google' }),
     'Bing Aerial': bingLayer(),
-    'CD:NGI Aerial': L.tileLayer('https://{s}.aerial.openstreetmap.org.za/ngi-aerial/{z}/{x}/{y}.jpg', {
+    'CD:NGI aerial (pick area)': ngiAerial,
+    'CD:NGI aerial (older, OSM-ZA mirror)': L.tileLayer('https://{s}.aerial.openstreetmap.org.za/ngi-aerial/{z}/{x}/{y}.jpg', {
       attribution: NGI_ATTR, minZoom: 1, maxZoom: 22, maxNativeZoom: 19 })
   };
 
@@ -64,6 +136,7 @@
       attribution: '<a href="https://hiking.waymarkedtrails.org">Waymarked Trails</a>', maxZoom: 22, maxNativeZoom: 18 }),
     'Hillshade (Esri, worldwide)': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', {
       attribution: 'Hillshade &copy; Esri', maxZoom: 22, maxNativeZoom: 16, opacity: 0.5, className: 'blend-multiply' }),
+    'Strava heatmap': stravaLayer(),
     'LiDAR hillshade 2 m (Cape Town)': L.tileLayer.wms(COCT_URL, {
       layers: 'Backdrops_CityMap Viewer_Hillshade_2m', format: 'image/png', version: '1.3.0', tileSize: 512,
       maxZoom: 22, bounds: COCT_BOUNDS, opacity: 0.6, className: 'blend-multiply',
@@ -89,9 +162,51 @@
     }).catch(function () { /* optional layer */ });
   });
 
+  // Strava global heatmap. The detailed tiles (to zoom 15) only load when you are logged in to Strava in this same
+  // browser (Strava checks its own login cookies); otherwise the public low-detail tiles (to zoom 12) are enlarged.
+  var stravaState = { auth: 'unknown', activity: saved.stravaActivity || 'all', color: saved.stravaColor || 'hot' };
+  function stravaAuthUrl(c) {
+    return 'https://content-a.strava.com/identified/globalheat/' + stravaState.activity + '/' + stravaState.color + '/' + c.z + '/' + c.x + '/' + c.y + '.png?v=19';
+  }
+  function stravaLayer() {
+    var Layer = L.TileLayer.extend({
+      onAdd: function (m) {
+        L.TileLayer.prototype.onAdd.call(this, m);
+        var self = this;
+        if (stravaState.auth !== 'unknown') return;
+        // one test tile tells whether this browser is logged in to Strava
+        stravaState.auth = 'checking';
+        var z = Math.min(12, m.getZoom()), pt = m.project(m.getCenter(), z).divideBy(256).floor();
+        var probe = new Image();
+        probe.onload = function () { stravaState.auth = 'ok'; self.redraw(); updateStravaNote(); };
+        probe.onerror = function () { stravaState.auth = 'no'; updateStravaNote(); };
+        probe.src = stravaAuthUrl({ x: pt.x, y: pt.y, z: z });
+      },
+      createTile: function (coords, done) {
+        return fallbackTile(this, coords, done, {
+          maxFallback: 10, minZoom: 2,
+          urlAt: function (c) {
+            if (stravaState.auth === 'ok') return c.z <= 15 ? stravaAuthUrl(c) : null;
+            if (c.z > 12) return null;    // public tiles stop at zoom 12: enlarge those
+            return 'https://heatmap-external-' + 'abc'.charAt((c.x + c.y) % 3) + '.strava.com/tiles/' + stravaState.activity + '/' +
+              stravaState.color + '/' + c.z + '/' + c.x + '/' + c.y + '.png?px=256';
+          }
+        });
+      }
+    });
+    return new Layer('', { maxZoom: 22, maxNativeZoom: 15, opacity: 0.8,
+      attribution: 'Heatmap &copy; <a href="https://www.strava.com/maps/global-heatmap">Strava</a>' });
+  }
+  function updateStravaNote() {
+    var el = $('strava-note'); if (!el) return;
+    el.innerHTML = stravaState.auth === 'ok' ? 'Detailed heatmap (you are logged in to Strava).'
+      : stravaState.auth === 'no' ? 'Showing the low-detail public heatmap. For full detail, <a href="https://www.strava.com/maps/global-heatmap" target="_blank" rel="noopener">log in on Strava\'s heatmap page</a> in this browser, then reload this page.'
+      : '';
+  }
+
   // Bing aerial uses quadkeys rather than x/y/z
   function bingLayer() {
-    var BingLayer = L.TileLayer.extend({
+    var BingLayer = FallbackTileLayer.extend({
       getTileUrl: function (c) {
         var q = '';
         for (var i = c.z; i > 0; i--) {
@@ -103,7 +218,9 @@
         return 'https://ecn.t' + ((c.x + c.y) % 4) + '.tiles.virtualearth.net/tiles/a' + q + '.jpeg?g=1';
       }
     });
-    return new BingLayer('', { maxZoom: 22, maxNativeZoom: 19, attribution: 'Imagery &copy; Microsoft Bing' });
+    // Bing answers "no imagery" with a small PNG placeholder instead of an error
+    return new BingLayer('', { maxZoom: 22, maxNativeZoom: 21, attribution: 'Imagery &copy; Microsoft Bing',
+      isBlank: function (b) { return b.type === 'image/png' && b.size < 4000; } });
   }
 
   // ---- City of Cape Town year picker ----
@@ -124,6 +241,34 @@
   }
   $('coct-year').onchange = function () { applyCoct(); if (!map.hasLayer(coct)) switchBase(coct); };
   applyCoct();
+
+  // ---- CD:NGI mosaic picker ----
+  NGI_MOSAICS.forEach(function (m) {
+    var o = document.createElement('option'); o.value = m[0]; o.textContent = m[1]; $('ngi-mosaic').appendChild(o);
+  });
+  function ngiEntry(id) { for (var i = 0; i < NGI_MOSAICS.length; i++) if (NGI_MOSAICS[i][0] === id) return NGI_MOSAICS[i]; return NGI_MOSAICS[0]; }
+  $('ngi-mosaic').value = ngiEntry(saved.ngi)[0];
+  function applyNgi() {
+    var m = ngiEntry($('ngi-mosaic').value);
+    ngiAerial.options.bounds = L.latLngBounds(m[2]);
+    ngiAerial.setParams({ layers: m[0] });
+    saved.ngi = m[0]; persist();
+  }
+  $('ngi-mosaic').onchange = function () {
+    applyNgi();
+    if (!map.hasLayer(ngiAerial)) switchBase(ngiAerial);
+    var m = ngiEntry(this.value);
+    if (!L.latLngBounds(m[2]).contains(map.getCenter())) map.fitBounds(m[2]);
+  };
+  applyNgi();
+
+  // ---- Strava heatmap options ----
+  $('strava-activity').value = stravaState.activity;
+  $('strava-activity').onchange = function () {
+    stravaState.activity = saved.stravaActivity = this.value; persist();
+    var l = overlays['Strava heatmap'];
+    if (!map.hasLayer(l)) l.addTo(map); else l.redraw();
+  };
 
   // ---- Esri Wayback release picker ----
   var waybackReleases = [];
