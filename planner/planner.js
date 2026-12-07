@@ -501,7 +501,22 @@
   if (saved.profile) $('profile').value = saved.profile;
   $('profile').onchange = persist;
   $('sac-max').value = saved.sacMax || '3';
-  function updateSacBox() { $('sac-max').disabled = $('profile').value !== 'hiking-mountain'; }
+  function updateSacBox() {
+    var hk = $('profile').value === 'hiking-mountain';
+    $('sac-max').disabled = !hk;
+    ['climb-on', 'climb-up', 'climb-down', 'climb-cut'].forEach(function (id) { $(id).disabled = !hk || (id !== 'climb-on' && !$('climb-on').checked); });
+  }
+  var climbSaved = saved.climb || {};
+  $('climb-on').checked = !!climbSaved.on;
+  if (climbSaved.up !== undefined) $('climb-up').value = climbSaved.up;
+  if (climbSaved.down !== undefined) $('climb-down').value = climbSaved.down;
+  if (climbSaved.cut !== undefined) $('climb-cut').value = climbSaved.cut;
+  ['climb-on', 'climb-up', 'climb-down', 'climb-cut'].forEach(function (id) {
+    $(id).addEventListener('change', function () {
+      saved.climb = { on: $('climb-on').checked, up: +$('climb-up').value, down: +$('climb-down').value, cut: +$('climb-cut').value };
+      persist(); updateSacBox();
+    });
+  });
   $('sac-max').onchange = function () { saved.sacMax = this.value; persist(); };
   $('profile').addEventListener('change', updateSacBox); updateSacBox();
   $('allow-private').checked = !!saved.allowPrivate;
@@ -941,9 +956,10 @@
   var customProfiles = {};
   function profileId(force) {
     var base = $('profile').value, priv = $('allow-private').checked;
-    var sac = base === 'hiking-mountain' ? +$('sac-max').value : 3;
-    if (!priv && sac === 3) return Promise.resolve(base);
-    var key = base + '|' + priv + '|' + sac;
+    var hiking = base === 'hiking-mountain', sac = hiking ? +$('sac-max').value : 3;
+    var climb = hiking && $('climb-on').checked ? { up: Math.max(0, +$('climb-up').value || 0), down: Math.max(0, +$('climb-down').value || 0), cut: Math.max(0, +$('climb-cut').value || 0) } : null;
+    if (!priv && sac === 3 && !climb) return Promise.resolve(base);
+    var key = base + '|' + priv + '|' + sac + '|' + (climb ? climb.up + '/' + climb.down + '/' + climb.cut : '');
     if (customProfiles[key] && !force) return customProfiles[key];
     // planner/profiles/<name>.brf are BRouter's standard profiles (-private: with the access=private rule relaxed);
     // the hiking profile's difficulty limit is changed here before it is uploaded
@@ -951,6 +967,15 @@
       if (!r.ok) throw new Error('profile ' + base + ' not found');
       return r.text();
     }).then(function (brf) {
+      if (climb) {
+        // elevation is off in the standard hiking profile; switch it on with these weights:
+        // each metre of climb (beyond the cut-off gradient) costs as much as 'up' metres of walking
+        brf = brf.replace(/assign\s+consider_elevation\s*=?\s*(true|false)/, 'assign   consider_elevation     = true')
+                 .replace(/assign\s+uphillcostvalue\s+[\d.]+/, 'assign   uphillcostvalue      ' + climb.up)
+                 .replace(/assign\s+downhillcostvalue\s+[\d.]+/, 'assign   downhillcostvalue    ' + climb.down)
+                 .replace(/assign\s+uphillcutoffvalue\s+[\d.]+/, 'assign   uphillcutoffvalue      ' + climb.cut)
+                 .replace(/assign\s+downhillcutoffvalue\s+[\d.]+/, 'assign   downhillcutoffvalue  ' + climb.cut);
+      }
       if (sac !== 3) {
         brf = brf.replace(/assign\s+SAC_scale_limit\s+\d+/, 'assign   SAC_scale_limit          ' + sac)
                  .replace(/assign\s+SAC_scale_preferred\s+\d+/, 'assign   SAC_scale_preferred      ' + Math.max(1, sac - 2));
