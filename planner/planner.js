@@ -296,6 +296,8 @@
   $('plan-name').value = saved.name || '';
   if (saved.profile) $('profile').value = saved.profile;
   $('profile').onchange = persist;
+  $('allow-private').checked = !!saved.allowPrivate;
+  $('allow-private').onchange = function () { saved.allowPrivate = this.checked; persist(); };
   $('plan-name').onchange = persist;
 
   function snapshot() {
@@ -420,17 +422,58 @@
 
   // ---- routing ----
   var routing = false;
-  function brouter(a, b) {
+  // Optional: allow paths tagged access=private (e.g. club huts) by uploading a relaxed copy of the profile.
+  var customProfiles = {};
+  function profileId(force) {
+    var base = $('profile').value;
+    if (!$('allow-private').checked) return Promise.resolve(base);
+    if (customProfiles[base] && !force) return customProfiles[base];
+    // planner/profiles/<name>-private.brf: BRouter's standard profiles with the access=private rule relaxed
+    customProfiles[base] = fetch('planner/profiles/' + base + '-private.brf').then(function (r) {
+      if (!r.ok) throw new Error('profile ' + base + ' not found');
+      return r.text();
+    }).then(function (brf) {
+      return fetch('https://brouter.de/brouter/profile', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: brf });
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (!j.profileid) throw new Error(j.error || 'profile upload failed');
+      return j.profileid;
+    });
+    customProfiles[base].catch(function () { delete customProfiles[base]; });
+    return customProfiles[base];
+  }
+  function brouterOnce(a, b, prof) {
     var url = 'https://brouter.de/brouter?lonlats=' + a[1].toFixed(6) + ',' + a[0].toFixed(6) + '|' + b[1].toFixed(6) + ',' + b[0].toFixed(6) +
-      '&profile=' + encodeURIComponent($('profile').value) + '&alternativeidx=0&format=geojson';
+      '&profile=' + encodeURIComponent(prof) + '&alternativeidx=0&format=geojson';
     return fetch(url).then(function (r) {
-      if (!r.ok) return r.text().then(function (t) { throw new Error(t.trim().split('\n')[0].slice(0, 160) || ('HTTP ' + r.status)); });
+      if (!r.ok) return r.text().then(function (t) { var e = new Error(t.trim().split('\n')[0].slice(0, 160) || ('HTTP ' + r.status)); e.status = r.status; throw e; });
       return r.json();
+    });
+  }
+  /** Route from a to b. Resolves to the points to append (after a), with .warning set if the router could not reach b. */
+  function brouter(a, b) {
+    return profileId().then(function (prof) {
+      return brouterOnce(a, b, prof).catch(function (err) {
+        // uploaded profiles expire on the server: upload again once
+        if (prof.indexOf('custom_') === 0 && /profile|not found|custom/i.test(err.message)) return profileId(true).then(function (p2) { return brouterOnce(a, b, p2); });
+        throw err;
+      });
     }).then(function (j) {
       var c = j.features[0].geometry.coordinates.map(function (q) { return [q[1], q[0]]; });
-      // join the clicked points to the routed path if the router snapped them onto a path some way off
-      if (dist(a, c[0]) < 3) c.shift();
-      if (dist(b, c[c.length - 1]) > 15) c.push(b);
+      var routedLen = +j.features[0].properties['track-length'] || 0;
+      var gapEnd = dist(b, c[c.length - 1]), gapStart = dist(a, c[0]), direct = dist(a, b);
+      var warning = null;
+      if (routedLen < 5 && direct > 30) {
+        // the router snapped both ends to the same spot: no usable path between them
+        warning = 'No connected path found between these points' + ($('allow-private').checked ? '' : ' (it may be a private path; try "Allow private paths")') + '. Drew a straight line instead.';
+        c = [b];
+      } else {
+        if (gapStart < 3) c.shift();
+        if (gapEnd > 15) c.push(b);
+        if (gapEnd > 60 || gapStart > 60)
+          warning = 'The nearest routable path is ' + Math.round(Math.max(gapEnd, gapStart)) + ' m from where you clicked, so a straight section was added' +
+            ($('allow-private').checked ? '.' : '. If that is a private path, tick "Allow private paths".');
+      }
+      c.warning = warning;
       return c;
     });
   }
@@ -439,6 +482,7 @@
     var from = pts[pts.length - 1];
     routing = true; pendingLine.setLatLngs([from, target]);
     brouter(from, target).then(function (c) {
+      if (c.warning) toast(c.warning, 8000);
       snapshot(); pts = pts.concat(c); changed();
     }).catch(function (err) {
       toast('No route found (' + err.message + '). Drew a straight line instead.', 6000);
@@ -801,7 +845,10 @@
     };
     if (!route) { go([]); return; }
     toast('Routing…', 15000);
-    brouter(A, B).then(function (c) { $('toast').hidden = true; go(c.slice(0, -1).filter(function (q) { return dist(q, A) > 0.5; })); })
+    brouter(A, B).then(function (c) {
+      if (c.warning) toast(c.warning, 8000); else $('toast').hidden = true;
+      go(c.slice(0, -1).filter(function (q) { return dist(q, A) > 0.5; }));
+    })
       .catch(function (err) { toast('No route found: ' + err.message, 6000); });
   }
 
