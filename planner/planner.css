@@ -52,7 +52,7 @@ footer { border-top: 1px solid #e3e3e3; padding-top: 8px; }
 
 /* track handles */
 .vtx { background: #fff; border: 2px solid var(--line-color, #c2185b); border-radius: 50%; }
-.vtx-sel { border-color: #1565c0; background: #bbdefb; }
+.vtx-sel { border: 2px solid #000 !important; background: #ffd600 !important; box-shadow: 0 0 0 3px rgba(255, 214, 0, .55), 0 0 6px rgba(0, 0, 0, .5); }
 #sel-bar { position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 900; background: #fff; border: 1px solid #1565c0; border-radius: 4px; padding: 4px 8px; display: flex; gap: 6px; align-items: center; box-shadow: 0 1px 4px rgba(0,0,0,.25); white-space: nowrap; }
 #sel-bar button { padding: 1px 8px; }
 #sel-count { color: #1565c0; font-weight: 600; }
@@ -222,3 +222,10 @@ details.help p { margin-top: 2px; }
 /* the profile panel is a <section> too, but none of the sidebar spacing applies to it */
 #profile-panel { padding: 0; }
 #profile-panel.collapsed { height: auto; min-height: 30px; }
+
+/* points react to the mouse, so it is clear which one you are about to grab (a ring: Leaflet already uses
+   'transform' to position markers, so they cannot be scaled) */
+.vtx:hover, .vtx-start:hover, .vtx-end:hover { box-shadow: 0 0 0 4px rgba(194, 24, 91, .45), 0 0 0 6px rgba(255, 255, 255, .8); }
+.vtx-mid:hover { background: #fff; box-shadow: 0 0 0 4px rgba(194, 24, 91, .35); }
+path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; }
+@keyframes ring-pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .35; } }

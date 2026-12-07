@@ -614,7 +614,7 @@
   // ---- handles ----
   var MAX_HANDLES = 400;
   function icon(cls, size) { return L.divIcon({ className: cls, iconSize: [size, size] }); }
-  var ICONS = { v: icon('vtx', 10), vSel: icon('vtx vtx-sel', 12), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
+  var ICONS = { v: icon('vtx', 10), vSel: icon('vtx vtx-sel', 16), mid: icon('vtx-mid', 8), start: icon('vtx-start', 14), end: icon('vtx-end', 14) };
 
   function renderHandles() {
     handles.clearLayers();
@@ -678,7 +678,10 @@
   function deletePoint(i) {
     snapshot(); pts.splice(i, 1); map.closePopup(); changed();
   }
+  var menuRing = null;
   function pointMenu(i, ev) {
+    if (menuRing) map.removeLayer(menuRing);
+    menuRing = L.circleMarker(pts[i], { radius: 11, color: '#c2185b', weight: 3, fill: false, interactive: false, className: 'menu-ring' }).addTo(map);
     var p = pts[i], e = elevSync(p[0], p[1]), many = pointSel.size > 1 && pointSel.has(i);
     var items = [
       many ? { label: 'Delete the ' + pointSel.size + ' selected points', icon: '✕', action: deleteSelected }
@@ -701,8 +704,21 @@
     selMarks.clearLayers();
     if (!pointSel.size) { $('sel-bar').hidden = true; removeMoveHandle(); return; }
     pointSel.forEach(function (j) {
-      if (pts[j]) L.circleMarker(pts[j], { radius: 4, color: '#1565c0', weight: 2, fillColor: '#fff', fillOpacity: 1, interactive: false }).addTo(selMarks);
+      if (pts[j]) L.circleMarker(pts[j], { radius: 6, color: '#000', weight: 2, fillColor: '#ffd600', fillOpacity: 1, interactive: false }).addTo(selMarks);
     });
+    // the selected stretches of the line (runs of consecutive selected points), drawn in yellow under the dots
+    var idxs = Array.from(pointSel).sort(function (a, b) { return a - b; }), run = [];
+    var flush = function () {
+      if (run.length > 1) {
+        var seg = run.map(function (j) { return pts[j]; });
+        L.polyline(seg, { color: '#000', weight: 10, opacity: 0.35, interactive: false }).addTo(selMarks);
+        L.polyline(seg, { color: '#ffd600', weight: 6, opacity: 0.95, interactive: false }).addTo(selMarks);
+      }
+      run = [];
+    };
+    idxs.forEach(function (j) { if (run.length && j !== run[run.length - 1] + 1) flush(); run.push(j); });
+    flush();
+    selMarks.eachLayer(function (lay) { if (lay instanceof L.CircleMarker && lay.bringToFront) lay.bringToFront(); });
     if (fast) return;
     placeMoveHandle();
     if (map.keyboard) map.keyboard.disable();
@@ -819,7 +835,7 @@
   var menuEl = document.createElement('div');
   menuEl.id = 'ctx-menu'; menuEl.hidden = true; document.body.appendChild(menuEl);
   L.DomEvent.disableClickPropagation(menuEl); L.DomEvent.disableScrollPropagation(menuEl);
-  function hideMenu() { menuEl.hidden = true; }
+  function hideMenu() { menuEl.hidden = true; if (menuRing) { map.removeLayer(menuRing); menuRing = null; } }
   /** items: { label, icon, action, disabled, hint } or 'sep'. */
   function showMenu(ev, header, items) {
     menuEl.innerHTML = '';
