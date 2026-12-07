@@ -136,6 +136,8 @@
       attribution: '<a href="https://hiking.waymarkedtrails.org">Waymarked Trails</a>', maxZoom: 22, maxNativeZoom: 18 }),
     'Hillshade (Esri, worldwide)': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Elevation/World_Hillshade/MapServer/tile/{z}/{y}/{x}', {
       attribution: 'Hillshade &copy; Esri', maxZoom: 22, maxNativeZoom: 16, opacity: 0.5, className: 'blend-multiply' }),
+    'OSM peaks & paths (my Mapbox overlay)': L.tileLayer('https://api.mapbox.com/styles/v1/akkedisi/cj6wf07ok92fv2rqr1zbvjzb4/tiles/256/{z}/{x}/{y}?access_token=pk.eyJ1IjoiYWtrZWRpc2kiLCJhIjoiY2o2d2VwdjBlMWpucjJxbDFlbzR1YTg5dSJ9.116Aq7uu6qkEfbnMbQr4xA', {
+      attribution: '&copy; <a href="https://www.mapbox.com/about/maps/">Mapbox</a> ' + OSM_ATTR, maxZoom: 22, maxNativeZoom: 20 }),
     'Strava heatmap': stravaLayer(),
     'LiDAR hillshade 2 m (Cape Town)': L.tileLayer.wms(COCT_URL, {
       layers: 'Backdrops_CityMap Viewer_Hillshade_2m', format: 'image/png', version: '1.3.0', tileSize: 512,
