@@ -1481,11 +1481,14 @@
       return;
     }
     var tm = prof && prof.d.length ? walkedTimes() : null;     // the line being edited is a recording: walked vs estimated time
-    var m = { l: 44, r: tm ? 44 : 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
-    if (tm) {
+    var timed = extra.filter(function (o) { return o.walked; }), anyTime = !!tm || timed.length > 0;
+    var m = { l: 44, r: anyTime ? 44 : 10, t: 8, b: 20 }, w = W - m.l - m.r, h = H - m.t - m.b;
+    // a planned line compared with recorded overlay tracks: show the plan's estimate too
+    var planEst = !tm && timed.length && prof && prof.d.length ? estimateCurve() : null;
+    if (tm || planEst) {
       var lg = $('pp-lines'), sp = document.createElement('span');
       sp.className = 'pp-chip'; sp.title = 'Right-hand axis: hours since the start';
-      sp.innerHTML = '<i style="background:#1a237e"></i>walked time <i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>estimate';
+      sp.innerHTML = (tm ? '<i style="background:#1a237e"></i>walked time ' : '') + '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>estimate';
       lg.appendChild(sp);
     }
     var d = prof ? prof.d : [], e = prof ? prof.e : [], n = d.length, total = n ? d[n - 1] : 0;
@@ -1523,12 +1526,30 @@
       for (var q = 0; q < o.d.length; q += stepI) op += (q ? 'L' : 'M') + X(o.d[q]).toFixed(1) + ',' + Y(o.e[q]).toFixed(1);
       s += '<path d="' + op + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-opacity="0.9"/>';
     });
-    if (tm) {
-      // time axis on the right (hours), walked time (solid), estimate (dashed), stops (shaded)
-      var tMax = Math.max(tm.walked[n - 1], tm.est[n - 1]) * 1.04 || 1, TY = function (v) { return m.t + h - v / tMax * h; };
+    if (anyTime) {
+      // one time axis on the right (hours since the start) for every recorded line shown
+      var tMax = 0;
+      if (tm) tMax = Math.max(tm.walked[n - 1], tm.est[n - 1]);
+      if (planEst) tMax = Math.max(tMax, planEst[n - 1]);
+      timed.forEach(function (o) { tMax = Math.max(tMax, o.walked[o.walked.length - 1]); });
+      tMax = tMax * 1.04 || 1;
+      var TY = function (v) { return m.t + h - v / tMax * h; };
       var ts = niceStep(tMax, Math.max(2, Math.floor(h / 35)));
       for (var tv = 0; tv <= tMax; tv += ts)
         s += '<text x="' + (m.l + w + 4) + '" y="' + (TY(tv) + 4) + '" font-size="11" fill="#1a237e">' + fmtTime(tv) + '</text>';
+      // overlay tracks' walked time: dotted, in their own colour
+      timed.forEach(function (o) {
+        var op = '', stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
+        for (var q = 0; q < o.d.length; q += stepI) op += (q ? 'L' : 'M') + X(o.d[q]).toFixed(1) + ',' + TY(o.walked[q]).toFixed(1);
+        s += '<path d="' + op + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-dasharray="1.5 3" stroke-linecap="round"><title>' + escapeXml(o.name) + ': walked time</title></path>';
+      });
+      if (planEst) {
+        var pp = '';
+        for (var q2 = 0; q2 < n; q2++) pp += (q2 ? 'L' : 'M') + X(d[q2]).toFixed(1) + ',' + TY(planEst[q2]).toFixed(1);
+        s += '<path d="' + pp + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time for this line (' + escapeXml(timeSummary()) + ')</title></path>';
+      }
+    }
+    if (tm) {
       tm.stops.forEach(function (st) {
         var x0 = X(d[st.i0]), x1 = Math.max(X(d[st.i1]), x0 + 2);
         s += '<rect x="' + x0.toFixed(1) + '" y="' + m.t + '" width="' + (x1 - x0).toFixed(1) + '" height="' + h + '" fill="#1a237e" fill-opacity="0.13"><title>Stopped ' + Math.round(st.min) + ' min</title></rect>';
@@ -1544,7 +1565,7 @@
     s += '<rect id="ch-hit" x="' + m.l + '" y="' + m.t + '" width="' + w + '" height="' + h + '" fill="transparent"/>';
     s += '</svg><div class="tip" hidden></div>';
     chartEl.innerHTML = s;
-    cg = { X: X, Y: Y, m: m, w: w, total: total, tm: tm };
+    cg = { X: X, Y: Y, m: m, w: w, total: total, tm: tm, timed: timed, planEst: planEst };
     if (!n) return;                       // only other lines shown: no cursor or selection
     if (sel) showSelection();
     var hit = chartEl.querySelector('#ch-hit'), dragFrom = null;
@@ -1575,6 +1596,35 @@
     hit.addEventListener('touchmove', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); evt.preventDefault(); }, { passive: false });
     hit.addEventListener('touchstart', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); }, { passive: true });
   }
+  /** Cumulative estimated hours at each sample of the active profile (evaluated every ~100 m, interpolated). */
+  function estimateCurve() {
+    var key = prof ? prof.d.length + ':' + prof.d[prof.d.length - 1] + ':' + prof.e[prof.e.length >> 1] + ':' + JSON.stringify(timeCfg) : '';
+    if (estimateCurve.cache && estimateCurve.cache.key === key) return estimateCurve.cache.v;
+    var n = prof.d.length, est = new Array(n), stepI = Math.max(1, Math.round(100 / STEP)), prevI = 0, prevT = 0;
+    est[0] = 0;
+    for (var i = stepI; i < n + stepI; i += stepI) {
+      var j = Math.min(i, n - 1), tj = walkTime(0, j);
+      for (var k = prevI + 1; k <= j; k++) est[k] = prevT + (tj - prevT) * (k - prevI) / (j - prevI);
+      prevI = j; prevT = tj;
+      if (j === n - 1) break;
+    }
+    estimateCurve.cache = { key: key, v: est };
+    return est;
+  }
+  /** Hours since the start at each sample of profile P, for a track with timestamps (null if they do not match). */
+  function walkedHours(trackPts, times, P) {
+    if (!times || times.length !== trackPts.length || trackPts.length < 2 || !P || !P.vi) return null;
+    var t = times.map(function (x) { return new Date(x).getTime(); });
+    if (t.some(isNaN)) return null;
+    var cd = [0], i;
+    for (i = 1; i < trackPts.length; i++) cd.push(cd[i - 1] + dist(trackPts[i - 1], trackPts[i]));
+    var out = new Array(P.d.length);
+    for (i = 0; i < P.d.length; i++) {
+      var v = Math.min(P.vi[i], trackPts.length - 2), seg = cd[v + 1] - cd[v], f = seg ? Math.max(0, Math.min(1, (P.d[i] - cd[v]) / seg)) : 0;
+      out[i] = (t[v] + (t[v + 1] - t[v]) * f - t[0]) / 3600000;
+    }
+    return out;
+  }
   /** For a recorded line being edited: hours since the start at each profile sample (walked, from the timestamps)
       and the estimate for the same distance; plus the stops. Null if the line has no matching timestamps. */
   function walkedTimes() {
@@ -1591,15 +1641,7 @@
       var v = Math.min(prof.vi[i], pts.length - 2), seg = cd[v + 1] - cd[v], f = seg ? Math.max(0, Math.min(1, (prof.d[i] - cd[v]) / seg)) : 0;
       walked[i] = (t[v] + (t[v + 1] - t[v]) * f - t[0]) / 3600000;
     }
-    // estimate: cumulative walking time, evaluated every ~100 m and interpolated in between
-    var stepI = Math.max(1, Math.round(100 / STEP)), prevI = 0, prevT = 0;
-    est[0] = 0;
-    for (i = stepI; i < n + stepI; i += stepI) {
-      var j = Math.min(i, n - 1), tj = walkTime(0, j);
-      for (var k = prevI + 1; k <= j; k++) est[k] = prevT + (tj - prevT) * (k - prevI) / (j - prevI);
-      prevI = j; prevT = tj;
-      if (j === n - 1) break;
-    }
+    est = estimateCurve();
     // stops: staying within ~25 m of one spot for 2 minutes or more (same rule as the calibration)
     var merged = [];
     for (var a = 0; a < pts.length - 1; ) {
@@ -1630,7 +1672,13 @@
     var j0 = Math.max(0, i - 3), j1 = Math.min(prof.d.length - 1, i + 2);
     var g = (prof.e[j1] - prof.e[j0]) / ((prof.d[j1] - prof.d[j0]) || 1) * 100;
     tip.textContent = fmtKm(prof.d[i]) + ' · ' + Math.round(prof.e[i]) + ' m · ' + (g >= 0 ? '+' : '') + Math.round(g) + '%' +
-      (cg.tm ? ' · walked ' + fmtTime(cg.tm.walked[i]) + ' (' + new Date(cg.tm.t0 + cg.tm.walked[i] * 3600000).toTimeString().slice(0, 5) + ') · est. ' + fmtTime(cg.tm.est[i]) : '');
+      (cg.tm ? ' · walked ' + fmtTime(cg.tm.walked[i]) + ' (' + new Date(cg.tm.t0 + cg.tm.walked[i] * 3600000).toTimeString().slice(0, 5) + ') · est. ' + fmtTime(cg.tm.est[i]) : '') +
+      (cg.planEst ? ' · est. ' + fmtTime(cg.planEst[i]) : '') +
+      (cg.timed || []).map(function (o) {
+        if (prof.d[i] > o.d[o.d.length - 1]) return '';
+        var j = Math.min(o.d.length - 1, lowerBound(o.d, prof.d[i]));
+        return ' · ' + o.name + ' ' + fmtTime(o.walked[j]);
+      }).join('');
     tip.hidden = false;
     var tw = tip.offsetWidth; tip.style.left = Math.min(chartEl.clientWidth - tw - 4, Math.max(4, x + 8)) + 'px';
     if (!hoverMarker) hoverMarker = L.marker(prof.p[i], { icon: icon('hover-dot', 14), interactive: false, keyboard: false }).addTo(map);
@@ -1989,7 +2037,11 @@
   }
   function profileOverlays() {
     return lines.filter(function (l) { return l.id !== activeId && l.visible && l.inProfile && l.prof && l.prof.key === lineKey(l); })
-                .map(function (l) { return { d: l.prof.d, e: l.prof.e, color: l.color, name: l.name }; });
+                .map(function (l) {
+                  // recorded tracks: their walked time too (cached with the profile)
+                  if (l.prof.walked === undefined) l.prof.walked = walkedHours(l.pts, l.times, l.prof);
+                  return { d: l.prof.d, e: l.prof.e, color: l.color, name: l.name, walked: l.prof.walked };
+                });
   }
   function renderOverlayLegend(extra) {
     var el = $('pp-lines'); if (!el) return;
@@ -1997,7 +2049,7 @@
     extra.forEach(function (o) {
       var sp = document.createElement('span'); sp.className = 'pp-chip';
       sp.innerHTML = '<i></i>'; sp.querySelector('i').style.background = o.color;
-      sp.appendChild(document.createTextNode(o.name)); el.appendChild(sp);
+      sp.appendChild(document.createTextNode(o.name + (o.walked ? ' (\u00b7\u00b7 time)' : ''))); el.appendChild(sp);
     });
   }
   function fmtDuration(ms) { var m2 = Math.round(ms / 60000); return Math.floor(m2 / 60) + 'h' + ('0' + m2 % 60).slice(-2); }
