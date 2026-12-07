@@ -371,6 +371,7 @@
         timeCfg[k] = k === 'method' ? el.value : +el.value;
         saved.timeCfg = timeCfg; show();
         if (prof) { renderStats(); if (sel) showSelection(); }
+        drawChart();        // walked-vs-estimate lines and the Speed vs slope model follow the new settings
       });
       el.addEventListener('change', persist);
     });
@@ -681,7 +682,7 @@
   var menuRing = null;
   function pointMenu(i, ev) {
     if (menuRing) map.removeLayer(menuRing);
-    menuRing = L.circleMarker(pts[i], { radius: 11, color: '#c2185b', weight: 3, fill: false, interactive: false, className: 'menu-ring' }).addTo(map);
+    menuRing = L.circleMarker(pts[i], { radius: 11, color: '#000', weight: 3, fill: false, interactive: false, className: 'menu-ring' }).addTo(map);
     var p = pts[i], e = elevSync(p[0], p[1]), many = pointSel.size > 1 && pointSel.has(i);
     var items = [
       many ? { label: 'Delete the ' + pointSel.size + ' selected points', icon: '✕', action: deleteSelected }
@@ -1551,8 +1552,10 @@
     var sr = st.series[si], q = sr && sr.p && sr.p[k];
     if (!q) return;
     var seg = sr.pts.slice(q.a, q.b + 1);
-    L.polyline(seg, { color: '#000', weight: 11, opacity: 0.55, interactive: false }).addTo(speedHL);
-    L.polyline(seg, { color: '#ffeb3b', weight: 6, opacity: 1, interactive: false }).addTo(speedHL);
+    // the track's own colour, made thicker with a dark outline (a different colour could be taken for another track)
+    L.polyline(seg, { color: '#000', weight: 12, opacity: 0.6, interactive: false }).addTo(speedHL);
+    L.polyline(seg, { color: '#fff', weight: 9, opacity: 0.9, interactive: false }).addTo(speedHL);
+    L.polyline(seg, { color: sr.color, weight: 6, opacity: 1, interactive: false, className: 'spd-hl' }).addTo(speedHL);
     var dot = chartEl.querySelector('circle.spd[data-s="' + si + '"][data-k="' + k + '"]');
     if (dot) {
       dot.setAttribute('r', 6); dot.setAttribute('stroke', '#000'); dot.setAttribute('stroke-width', 1.5); speedHLDot = dot;

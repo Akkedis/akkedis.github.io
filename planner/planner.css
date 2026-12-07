@@ -225,7 +225,7 @@ details.help p { margin-top: 2px; }
 
 /* points react to the mouse, so it is clear which one you are about to grab (a ring: Leaflet already uses
    'transform' to position markers, so they cannot be scaled) */
-.vtx:hover, .vtx-start:hover, .vtx-end:hover { box-shadow: 0 0 0 4px rgba(194, 24, 91, .45), 0 0 0 6px rgba(255, 255, 255, .8); }
-.vtx-mid:hover { background: #fff; box-shadow: 0 0 0 4px rgba(194, 24, 91, .35); }
-path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; }
+.vtx:hover, .vtx-start:hover, .vtx-end:hover { box-shadow: 0 0 0 3px #fff, 0 0 0 5px #000; }
+.vtx-mid:hover { background: #fff; box-shadow: 0 0 0 2px #fff, 0 0 0 4px #000; }
+path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 @keyframes ring-pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .35; } }
