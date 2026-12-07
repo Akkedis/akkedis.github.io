@@ -18,10 +18,9 @@
       <button id="sb-toggle" class="icon-btn" title="Hide panel">&#x2039;</button>
     </div>
 
-    <section>
-      <h3>Plan</h3>
-      <div class="hint" style="margin-top:0">Clicking the map adds to the end of the line:</div>
-      <div class="modes" role="group" aria-label="What a click on the map does">
+    <section id="sec-plan">
+      <h3 title="Click to fold or unfold">Plan</h3>
+      <div class="modes" role="group" aria-label="What a click on the map does" title="What a click on the map does: add a routed section, add a straight section, or nothing">
         <button data-mode="route"    title="Each click adds a section routed along OSM paths (R). Hold Shift for a straight section.">&#x1F9ED; Route</button>
         <button data-mode="straight" title="Each click adds a straight section (S). Hold Shift for a routed section.">&#x270F;&#xFE0F; Straight</button>
         <button data-mode="off"      title="Clicks on the map add nothing; you can still drag and edit the line (O)">&#x270B; Off</button>
@@ -35,44 +34,44 @@
           <option value="car-fast">Car</option>
         </select>
       </label>
-      <label class="row" style="justify-content:flex-start" title="Also route along paths tagged access=private in OpenStreetMap (e.g. paths to club huts). Only use them where you have permission.">
-        <input id="allow-private" type="checkbox"> Allow private paths</label>
-      <label class="row" title="Hardest path grade (SAC scale, from the sac_scale tag in OpenStreetMap) the hiking router may use. Harder paths are still used only when they help; above the limit they are avoided almost at any cost.">Max difficulty
-        <select id="sac-max">
-          <option value="2">T2 mountain hiking</option>
-          <option value="3">T3 demanding mountain hiking (default)</option>
-          <option value="4">T4 alpine hiking</option>
-          <option value="5">T5 demanding alpine (scrambling)</option>
-          <option value="6">T6 difficult alpine (any path)</option>
-        </select>
-      </label>
-      <div class="climb-box" title="BRouter adds 'virtual distance' for climbing: with 10, a route with 20 m less climb wins if it is less than 200 m longer. Gentle slopes under the cut-off are free.">
-        <label><input id="climb-on" type="checkbox"> Penalise climbing</label>
-        <div class="climb-row">1 m up = <input id="climb-up" type="number" min="0" max="200" step="1" value="10"> m walking</div>
-        <div class="climb-row">1 m down = <input id="climb-down" type="number" min="0" max="200" step="1" value="3"> m walking</div>
-        <div class="climb-row">ignore slopes under <input id="climb-cut" type="number" min="0" max="20" step="0.5" value="3"> %</div>
-      </div>
-      <div class="btns">
-        <button id="undo" title="Undo (Ctrl+Z)">&#x21B6; Undo</button>
-        <button id="redo" title="Redo (Ctrl+Y)">&#x21B7; Redo</button>
-        <button id="reverse" title="Reverse direction">&#x21C4; Reverse</button>
-        <button id="clear" title="Clear the plan">&#x2715; Clear</button>
-      </div>
-      <div class="btns">
-        <label class="btn" title="Add GPX, KML or GeoJSON files as lines (or drag them onto the map)">&#x1F4C2; Import<input id="import" type="file" accept=".gpx,.kml,.geojson,.json" multiple hidden></label>
-        <button id="export" title="Download the plan as GPX">&#x1F4BE; Export GPX</button>
+      <details id="route-settings" class="fold">
+        <summary>Settings <span id="rs-summary" class="fold-sum"></span></summary>
+        <label class="row" style="justify-content:flex-start" title="Also route along paths tagged access=private in OpenStreetMap (e.g. paths to club huts). Only use them where you have permission.">
+          <input id="allow-private" type="checkbox"> Allow private paths</label>
+        <label class="row" title="Hardest path grade (SAC scale, from the sac_scale tag in OpenStreetMap) the hiking router may use. Harder paths are still used only when they help; above the limit they are avoided almost at any cost.">Max difficulty
+          <select id="sac-max">
+            <option value="2">T2 mountain hiking</option>
+            <option value="3">T3 demanding mountain (default)</option>
+            <option value="4">T4 alpine hiking</option>
+            <option value="5">T5 demanding alpine</option>
+            <option value="6">T6 difficult alpine (any)</option>
+          </select>
+        </label>
+        <div class="climb-box" title="BRouter adds 'virtual distance' for climbing: with 10, a route with 20 m less climb wins if it is less than 200 m longer. Gentle slopes under the cut-off are free.">
+          <label><input id="climb-on" type="checkbox"> Penalise climbing</label>
+          <label class="slider-row">1 m up = <input id="climb-up" type="range" min="0" max="50" step="1" value="10"><output for="climb-up"></output> m</label>
+          <label class="slider-row">1 m down = <input id="climb-down" type="range" min="0" max="30" step="1" value="3"><output for="climb-down"></output> m</label>
+          <label class="slider-row">free below <input id="climb-cut" type="range" min="0" max="10" step="0.5" value="3"><output for="climb-cut"></output> %</label>
+        </div>
+        <label class="row" style="justify-content:flex-start" title="Inside the City of Cape Town, refine heights with the City's 2025 LiDAR terrain model (2 m, ground only). About 2 points per second the first time; cached afterwards.">
+          <input id="use-lidar" type="checkbox" checked> Cape Town LiDAR heights</label>
+      </details>
+      <div class="btns tools">
+        <button id="undo" title="Undo (Ctrl+Z)">&#x21B6;</button>
+        <button id="redo" title="Redo (Ctrl+Y)">&#x21B7;</button>
+        <button id="reverse" title="Reverse direction">&#x21C4;</button>
+        <button id="clear" title="Clear the line">&#x2715;</button>
+        <label class="btn" title="Import GPX, KML or GeoJSON files as lines (or drag them onto the map)">&#x1F4C2;<input id="import" type="file" accept=".gpx,.kml,.geojson,.json" multiple hidden></label>
+        <button id="export" title="Download the line as GPX">&#x1F4BE; GPX</button>
       </div>
       <label class="row" title="Name of the line being edited">Name <input id="plan-name" type="text" placeholder="My route"></label>
-      <label class="row" style="justify-content:flex-start" title="Inside the City of Cape Town, refine heights with the City's 2025 LiDAR terrain model (2 m, ground only). About 2 points per second the first time; cached afterwards.">
-        <input id="use-lidar" type="checkbox" checked> Use Cape Town LiDAR heights where available</label>
 
       <div id="stats" class="stats"></div>
-      <p id="hint" class="hint"></p>
+      <details class="fold help"><summary>How to edit</summary><p id="hint" class="hint"></p></details>
     </section>
 
     <section id="lines-section">
-      <h3>Lines</h3>
-      <p class="hint" style="margin-top:0">Your routes and tracks, like layers: tick the ones to show, and click <b>Edit</b> on the one to work on.</p>
+      <h3 title="Your routes and tracks, like layers: tick the ones to show, click Edit on the one to work on. Click to fold.">Lines</h3>
       <div class="btns">
         <button id="line-new" title="Start a new, empty line">&#x2795; New line</button>
         <button id="lines-import" title="Add GPX, KML or GeoJSON files as lines (or drag them onto the map)">&#x1F4C2; Add files</button>
@@ -81,8 +80,8 @@
       <label class="row" title="Line width of the lines that are not being edited">Line width <input id="line-width" type="range" min="1" max="8" step="1" value="3"></label>
     </section>
 
-    <section>
-      <h3>Imagery</h3>
+    <section id="sec-imagery">
+      <h3 title="Choose the layer itself in the layer menu (top right); these pickers change what those layers show. Click to fold.">Imagery</h3>
       <label class="row">City of Cape Town
         <select id="coct-year"></select>
       </label>
@@ -102,14 +101,12 @@
         </select>
       </label>
       <p id="strava-note" class="hint"></p>
-      <details class="adj-details"><summary>Adjust base map colours</summary><div id="base-adjust"></div></details>
+      <details class="fold adj-details"><summary>Adjust base map colours</summary><div id="base-adjust"></div></details>
       <button id="dates-tool" title="Click the map to see when Esri and Bing imagery there was captured">&#x1F4C5; Imagery dates here&hellip;</button>
-      <p class="hint">Choose the layer itself in the layer menu (top right). The year pickers change what those layers show.</p>
     </section>
 
-    <section>
-      <h3>My scanned maps</h3>
-      <p class="hint">Add your own maps: GeoTIFFs (e.g. Slingsby digital maps) line up automatically; plain scans or photos are placed with a few control points. Maps stay in this browser only and are never uploaded.</p>
+    <section id="sec-maps">
+      <h3 title="Your own maps: GeoTIFFs (e.g. Slingsby digital maps) line up automatically; plain scans or photos are placed with control points or from their printed grid. Maps stay in this browser only and are never uploaded. Click to fold.">My scanned maps</h3>
       <div class="btns">
         <label class="btn" title="GeoTIFF maps (e.g. Slingsby) are placed automatically. For a JPEG/PNG with a world file (.jgw/.pgw/.wld) select both files together. Anything else is placed with control points.">&#x2795; Add map<input id="gr-add" type="file" accept="image/*,.tif,.tiff,.tfw,.jgw,.pgw,.wld,.prj,.xml" multiple hidden></label>
         <label class="btn" title="Load control points saved with Export">&#x1F4E5; Import points<input id="gr-import" type="file" accept=".json" hidden></label>

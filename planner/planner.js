@@ -348,6 +348,23 @@
   });
   map.on('locationerror', function (e) { toast('Location unavailable: ' + e.message); });
 
+  // ---- foldable sidebar sections (remembered) ----
+  (function () {
+    var KEY = 'planner.folded', folded = [];
+    try { folded = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { folded = []; }
+    document.querySelectorAll('#sidebar section[id]').forEach(function (sec) {
+      if (folded.indexOf(sec.id) >= 0) sec.classList.add('collapsed');
+      var h = sec.querySelector('h3');
+      h.addEventListener('click', function () {
+        sec.classList.toggle('collapsed');
+        folded = Array.prototype.filter.call(document.querySelectorAll('#sidebar section.collapsed'), function () { return true; }).map(function (x) { return x.id; });
+        try { localStorage.setItem(KEY, JSON.stringify(folded)); } catch (e) { /* ignore */ }
+      });
+    });
+    var rs = $('route-settings');
+    if (rs) { rs.open = localStorage.getItem('planner.rsOpen') === '1'; rs.addEventListener('toggle', function () { localStorage.setItem('planner.rsOpen', rs.open ? '1' : '0'); }); }
+  })();
+
   // ======================================================================
   //  Helpers
   // ======================================================================
@@ -511,6 +528,19 @@
   if (climbSaved.up !== undefined) $('climb-up').value = climbSaved.up;
   if (climbSaved.down !== undefined) $('climb-down').value = climbSaved.down;
   if (climbSaved.cut !== undefined) $('climb-cut').value = climbSaved.cut;
+  // slider values and the one-line summary of the routing settings
+  function showSliderValues() { ['climb-up', 'climb-down', 'climb-cut'].forEach(function (id) { var o = document.querySelector('output[for=' + id + ']'); if (o) o.textContent = $(id).value; }); }
+  function updateRouteSummary() {
+    var parts = [], hk = $('profile').value === 'hiking-mountain';
+    if (hk) parts.push('max T' + $('sac-max').value);
+    if (hk && $('climb-on').checked) parts.push('climb \u00d7' + $('climb-up').value);
+    if ($('allow-private').checked) parts.push('private paths');
+    if (!$('use-lidar').checked) parts.push('no LiDAR');
+    $('rs-summary').textContent = parts.join(' \u00b7 ');
+  }
+  ['climb-up', 'climb-down', 'climb-cut'].forEach(function (id) { $(id).addEventListener('input', function () { showSliderValues(); updateRouteSummary(); }); });
+  ['profile', 'sac-max', 'allow-private', 'use-lidar', 'climb-on'].forEach(function (id) { $(id).addEventListener('change', updateRouteSummary); });
+  setTimeout(function () { showSliderValues(); updateRouteSummary(); }, 0);
   ['climb-on', 'climb-up', 'climb-down', 'climb-cut'].forEach(function (id) {
     $(id).addEventListener('change', function () {
       saved.climb = { on: $('climb-on').checked, up: +$('climb-up').value, down: +$('climb-down').value, cut: +$('climb-cut').value };
