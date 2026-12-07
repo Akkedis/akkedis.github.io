@@ -37,6 +37,15 @@
       </label>
       <label class="row" style="justify-content:flex-start" title="Also route along paths tagged access=private in OpenStreetMap (e.g. paths to club huts). Only use them where you have permission.">
         <input id="allow-private" type="checkbox"> Allow private paths</label>
+      <label class="row" title="Hardest path grade (SAC scale, from the sac_scale tag in OpenStreetMap) the hiking router may use. Harder paths are still used only when they help; above the limit they are avoided almost at any cost.">Max difficulty
+        <select id="sac-max">
+          <option value="2">T2 mountain hiking</option>
+          <option value="3">T3 demanding mountain hiking (default)</option>
+          <option value="4">T4 alpine hiking</option>
+          <option value="5">T5 demanding alpine (scrambling)</option>
+          <option value="6">T6 difficult alpine (any path)</option>
+        </select>
+      </label>
       <div class="btns">
         <button id="undo" title="Undo (Ctrl+Z)">&#x21B6; Undo</button>
         <button id="redo" title="Redo (Ctrl+Y)">&#x21B7; Redo</button>

@@ -500,6 +500,10 @@
   $('plan-name').value = saved.name || '';
   if (saved.profile) $('profile').value = saved.profile;
   $('profile').onchange = persist;
+  $('sac-max').value = saved.sacMax || '3';
+  function updateSacBox() { $('sac-max').disabled = $('profile').value !== 'hiking-mountain'; }
+  $('sac-max').onchange = function () { saved.sacMax = this.value; persist(); };
+  $('profile').addEventListener('change', updateSacBox); updateSacBox();
   $('allow-private').checked = !!saved.allowPrivate;
   $('allow-private').onchange = function () { saved.allowPrivate = this.checked; persist(); };
   $('plan-name').onchange = function () { persist(); renderLines(); };
@@ -896,21 +900,28 @@
   // Optional: allow paths tagged access=private (e.g. club huts) by uploading a relaxed copy of the profile.
   var customProfiles = {};
   function profileId(force) {
-    var base = $('profile').value;
-    if (!$('allow-private').checked) return Promise.resolve(base);
-    if (customProfiles[base] && !force) return customProfiles[base];
-    // planner/profiles/<name>-private.brf: BRouter's standard profiles with the access=private rule relaxed
-    customProfiles[base] = fetch('planner/profiles/' + base + '-private.brf').then(function (r) {
+    var base = $('profile').value, priv = $('allow-private').checked;
+    var sac = base === 'hiking-mountain' ? +$('sac-max').value : 3;
+    if (!priv && sac === 3) return Promise.resolve(base);
+    var key = base + '|' + priv + '|' + sac;
+    if (customProfiles[key] && !force) return customProfiles[key];
+    // planner/profiles/<name>.brf are BRouter's standard profiles (-private: with the access=private rule relaxed);
+    // the hiking profile's difficulty limit is changed here before it is uploaded
+    customProfiles[key] = fetch('planner/profiles/' + base + (priv ? '-private' : '') + '.brf').then(function (r) {
       if (!r.ok) throw new Error('profile ' + base + ' not found');
       return r.text();
     }).then(function (brf) {
+      if (sac !== 3) {
+        brf = brf.replace(/assign\s+SAC_scale_limit\s+\d+/, 'assign   SAC_scale_limit          ' + sac)
+                 .replace(/assign\s+SAC_scale_preferred\s+\d+/, 'assign   SAC_scale_preferred      ' + Math.max(1, sac - 2));
+      }
       return fetch('https://brouter.de/brouter/profile', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: brf });
     }).then(function (r) { return r.json(); }).then(function (j) {
       if (!j.profileid) throw new Error(j.error || 'profile upload failed');
       return j.profileid;
     });
-    customProfiles[base].catch(function () { delete customProfiles[base]; });
-    return customProfiles[base];
+    customProfiles[key].catch(function () { delete customProfiles[key]; });
+    return customProfiles[key];
   }
   function brouterOnce(a, b, prof) {
     var url = 'https://brouter.de/brouter?lonlats=' + a[1].toFixed(6) + ',' + a[0].toFixed(6) + '|' + b[1].toFixed(6) + ',' + b[0].toFixed(6) +
