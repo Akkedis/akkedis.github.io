@@ -349,6 +349,8 @@
   map.on('locationerror', function (e) { toast('Location unavailable: ' + e.message); });
 
   $('tm-calibrate').onclick = function () { calibrate(lines); };
+  $('pp-cmp').value = saved.cmpMode || 'effort';
+  $('pp-cmp').onchange = function () { saved.cmpMode = this.value; persist(); drawChart(); };
   // ---- time-estimate settings (wired up once the whole script has run: timeCfg is defined further down) ----
   setTimeout(function () {
     var ids = { method: 'tm-method', flat: 'tm-flat', climb: 'tm-climb', factor: 'tm-factor', rest: 'tm-rest' };
@@ -1491,13 +1493,28 @@
       sp.innerHTML = (tm ? '<i style="background:#1a237e"></i>walked time ' : '') + '<i style="background:repeating-linear-gradient(90deg,#1a237e 0 4px,transparent 4px 7px)"></i>estimate';
       lg.appendChild(sp);
     }
-    var d = prof ? prof.d : [], e = prof ? prof.e : [], n = d.length, total = n ? d[n - 1] : 0;
+    var d = prof ? prof.d : [], e = prof ? prof.e : [], n = d.length;
+    // horizontal axis: distance, or effort km; other lines lined up by effort, location or distance
+    var mode = extra.length ? cmpMode() : 'distance';
+    if (mode === 'location' && !n) mode = 'distance';
+    var ax = mode === 'effort' && n ? effortArray(prof) : d, total = n ? ax[n - 1] : 0;
+    $('pp-cmp-wrap').hidden = !extra.length;
     var lo = Infinity, hi = -Infinity;
     for (var i = 0; i < n; i++) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
     extra.forEach(function (o) {
-      total = Math.max(total, o.d[o.d.length - 1]);
-      for (var q = 0; q < o.e.length; q++) { if (o.e[q] < lo) lo = o.e[q]; if (o.e[q] > hi) hi = o.e[q]; }
+      o.x = mode === 'effort' ? effortArray(o.src) : mode === 'location' ? locationArray(o) : o.d;
+      // walked time: by location, counted from where the track joins this line (either direction)
+      o.tw = o.walked;
+      if (o.walked && mode === 'location') {
+        var kMin = -1;
+        o.x.forEach(function (x, k) { if (isFinite(x) && (kMin < 0 || x < o.x[kMin])) kMin = k; });
+        var tRef = kMin >= 0 ? o.walked[kMin] : 0;
+        o.tw = o.walked.map(function (t, k) { return isFinite(o.x[k]) ? Math.abs(t - tRef) : NaN; });
+      }
+      if (mode !== 'location') total = Math.max(total, o.x[o.x.length - 1]);
+      for (var q = 0; q < o.e.length; q++) if (mode !== 'location' || isFinite(o.x[q])) { if (o.e[q] < lo) lo = o.e[q]; if (o.e[q] > hi) hi = o.e[q]; }
     });
+    if (!isFinite(lo)) { lo = 0; hi = 100; }
     total = total || 1;
     var pad = Math.max(10, (hi - lo) * 0.08); lo = Math.floor((lo - pad) / 10) * 10; hi = Math.ceil((hi + pad) / 10) * 10;
     var X = function (v) { return m.l + v / total * w; }, Y = function (v) { return m.t + h - (v - lo) / (hi - lo) * h; };
@@ -1508,30 +1525,29 @@
       s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(yv) + '" y2="' + Y(yv) + '" stroke="#eee"/><text x="' + (m.l - 4) + '" y="' + (Y(yv) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + yv + '</text>';
     var xs = niceStep(total, Math.max(2, Math.floor(w / 80)));
     for (var xv = 0; xv <= total + 1e-6; xv += xs)
-      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (total < 2000 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
+      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (mode === 'effort' ? +(xv / 1000).toFixed(1) + ' ekm' : total < 2000 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
     // gradient-coloured fill, in ~50 m (at least 1 px) bins
     var bin = Math.max(5, Math.ceil(total / w / STEP));
     for (var a = 0; a < n - 1; a += bin) {
       var b2 = Math.min(n - 1, a + bin), g = (e[b2] - e[a]) / ((d[b2] - d[a]) || 1) * 100, poly = '';
-      for (var k = a; k <= b2; k++) poly += X(d[k]).toFixed(1) + ',' + Y(e[k]).toFixed(1) + ' ';
-      poly += X(d[b2]).toFixed(1) + ',' + (m.t + h) + ' ' + X(d[a]).toFixed(1) + ',' + (m.t + h);
+      for (var k = a; k <= b2; k++) poly += X(ax[k]).toFixed(1) + ',' + Y(e[k]).toFixed(1) + ' ';
+      poly += X(ax[b2]).toFixed(1) + ',' + (m.t + h) + ' ' + X(ax[a]).toFixed(1) + ',' + (m.t + h);
       s += '<polygon points="' + poly + '" fill="' + gradeColor(g) + '" fill-opacity="0.55"/>';
     }
     var path = '';
-    for (var j = 0; j < n; j++) path += (j ? 'L' : 'M') + X(d[j]).toFixed(1) + ',' + Y(e[j]).toFixed(1);
+    for (var j = 0; j < n; j++) path += (j ? 'L' : 'M') + X(ax[j]).toFixed(1) + ',' + Y(e[j]).toFixed(1);
     if (n) s += '<path d="' + path + '" fill="none" stroke="#333" stroke-width="1.2"/>';
     // other lines ticked "Profile", drawn on the same distance axis
     extra.forEach(function (o) {
-      var op = '', stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
-      for (var q = 0; q < o.d.length; q += stepI) op += (q ? 'L' : 'M') + X(o.d[q]).toFixed(1) + ',' + Y(o.e[q]).toFixed(1);
-      s += '<path d="' + op + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-opacity="0.9"/>';
+      var stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
+      s += '<path d="' + gappedPath(o.x, o.e, X, Y, mode === 'location' ? Math.max(150, total * 0.05) : Infinity, stepI) + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-opacity="0.9"/>';
     });
     if (anyTime) {
       // one time axis on the right (hours since the start) for every recorded line shown
       var tMax = 0;
       if (tm) tMax = Math.max(tm.walked[n - 1], tm.est[n - 1]);
       if (planEst) tMax = Math.max(tMax, planEst[n - 1]);
-      timed.forEach(function (o) { tMax = Math.max(tMax, o.walked[o.walked.length - 1]); });
+      timed.forEach(function (o) { o.tw.forEach(function (t) { if (isFinite(t) && t > tMax) tMax = t; }); });
       tMax = tMax * 1.04 || 1;
       var TY = function (v) { return m.t + h - v / tMax * h; };
       var ts = niceStep(tMax, Math.max(2, Math.floor(h / 35)));
@@ -1539,23 +1555,23 @@
         s += '<text x="' + (m.l + w + 4) + '" y="' + (TY(tv) + 4) + '" font-size="11" fill="#1a237e">' + fmtTime(tv) + '</text>';
       // overlay tracks' walked time: dotted, in their own colour
       timed.forEach(function (o) {
-        var op = '', stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
-        for (var q = 0; q < o.d.length; q += stepI) op += (q ? 'L' : 'M') + X(o.d[q]).toFixed(1) + ',' + TY(o.walked[q]).toFixed(1);
+        var stepI = Math.max(1, Math.floor(o.d.length / (w * 2)));
+        var op = gappedPath(o.x, o.tw, X, TY, mode === 'location' ? Math.max(150, total * 0.05) : Infinity, stepI);
         s += '<path d="' + op + '" fill="none" stroke="' + o.color + '" stroke-width="2" stroke-dasharray="1.5 3" stroke-linecap="round"><title>' + escapeXml(o.name) + ': walked time</title></path>';
       });
       if (planEst) {
         var pp = '';
-        for (var q2 = 0; q2 < n; q2++) pp += (q2 ? 'L' : 'M') + X(d[q2]).toFixed(1) + ',' + TY(planEst[q2]).toFixed(1);
+        for (var q2 = 0; q2 < n; q2++) pp += (q2 ? 'L' : 'M') + X(ax[q2]).toFixed(1) + ',' + TY(planEst[q2]).toFixed(1);
         s += '<path d="' + pp + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time for this line (' + escapeXml(timeSummary()) + ')</title></path>';
       }
     }
     if (tm) {
       tm.stops.forEach(function (st) {
-        var x0 = X(d[st.i0]), x1 = Math.max(X(d[st.i1]), x0 + 2);
+        var x0 = X(ax[st.i0]), x1 = Math.max(X(ax[st.i1]), x0 + 2);
         s += '<rect x="' + x0.toFixed(1) + '" y="' + m.t + '" width="' + (x1 - x0).toFixed(1) + '" height="' + h + '" fill="#1a237e" fill-opacity="0.13"><title>Stopped ' + Math.round(st.min) + ' min</title></rect>';
       });
       var pw = '', pe = '';
-      for (var q = 0; q < n; q++) { pw += (q ? 'L' : 'M') + X(d[q]).toFixed(1) + ',' + TY(tm.walked[q]).toFixed(1); pe += (q ? 'L' : 'M') + X(d[q]).toFixed(1) + ',' + TY(tm.est[q]).toFixed(1); }
+      for (var q = 0; q < n; q++) { pw += (q ? 'L' : 'M') + X(ax[q]).toFixed(1) + ',' + TY(tm.walked[q]).toFixed(1); pe += (q ? 'L' : 'M') + X(ax[q]).toFixed(1) + ',' + TY(tm.est[q]).toFixed(1); }
       s += '<path d="' + pe + '" fill="none" stroke="#1a237e" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.8"><title>Estimated time (' + escapeXml(timeSummary()) + ')</title></path>';
       s += '<path d="' + pw + '" fill="none" stroke="#1a237e" stroke-width="2"><title>Walked time (recorded)</title></path>';
     }
@@ -1565,14 +1581,14 @@
     s += '<rect id="ch-hit" x="' + m.l + '" y="' + m.t + '" width="' + w + '" height="' + h + '" fill="transparent"/>';
     s += '</svg><div class="tip" hidden></div>';
     chartEl.innerHTML = s;
-    cg = { X: X, Y: Y, m: m, w: w, total: total, tm: tm, timed: timed, planEst: planEst };
+    cg = { X: X, Y: Y, m: m, w: w, total: total, tm: tm, timed: timed, planEst: planEst, ax: ax, mode: mode, extra: extra };
     if (!n) return;                       // only other lines shown: no cursor or selection
     if (sel) showSelection();
     var hit = chartEl.querySelector('#ch-hit'), dragFrom = null;
     function idxAt(evt) {
       var r = chartEl.getBoundingClientRect(), x = evt.clientX - r.left;
-      var dv = Math.max(0, Math.min(d[n - 1], (x - m.l) / w * total));
-      return Math.min(n - 1, Math.max(0, lowerBound(d, dv)));
+      var dv = Math.max(0, Math.min(ax[n - 1], (x - m.l) / w * total));
+      return Math.min(n - 1, Math.max(0, lowerBound(ax, dv)));
     }
     hit.addEventListener('mousemove', function (evt) {
       var i = idxAt(evt); hover(i);
@@ -1596,6 +1612,61 @@
     hit.addEventListener('touchmove', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); evt.preventDefault(); }, { passive: false });
     hit.addEventListener('touchstart', function (evt) { var t = evt.touches[0]; hover(idxAt(t)); }, { passive: true });
   }
+  // ---- comparing lines: by effort (default), by location, or by distance ----
+  /** Effort km (Leistungskilometer) along a profile, in metres: distance + 10 m per metre of ascent
+      + 6.7 m per metre of steep descent (steeper than 20 %). Ascent counts with a 3 m hysteresis. */
+  function effortArray(P) {
+    if (P._eff && P._eff.n === P.d.length) return P._eff.v;
+    var d = P.d, e = P.e, n = d.length, out = new Array(n), ref = e[0], up = 0, dn = 0;
+    out[0] = 0;
+    for (var i = 1; i < n; i++) {
+      var v = e[i];
+      if (v - ref >= 3) { up += v - ref; ref = v; }
+      else if (ref - v >= 3) {
+        var j = Math.max(0, i - 5), g = (e[j] - v) / ((d[i] - d[j]) || 1);
+        if (g > 0.2) dn += ref - v;
+        ref = v;
+      }
+      out[i] = d[i] + up * 10 + dn * (1000 / 150);
+    }
+    P._eff = { n: n, v: out };
+    return out;
+  }
+  /** Position of each overlay sample along the active line (metres), matched by location within 40 m; NaN where it is off the line. */
+  function locationArray(o) {
+    var key = prof.d.length + ':' + prof.d[prof.d.length - 1];
+    if (o.src._loc && o.src._loc.key === key) return o.src._loc.v;
+    var A = prof.p, n = A.length, out = new Array(o.p.length), cos = Math.cos(A[0][0] * RAD), TOL2 = 40 * 40;
+    // coarse grid over the active samples for speed
+    var cell = 0.0005, grid = {};
+    A.forEach(function (q, k) { var gk = Math.floor(q[0] / cell) + ',' + Math.floor(q[1] / cell); (grid[gk] = grid[gk] || []).push(k); });
+    for (var j = 0; j < o.p.length; j++) {
+      var q = o.p[j], gi = Math.floor(q[0] / cell), gj = Math.floor(q[1] / cell), best = -1, bd = TOL2;
+      for (var a = -1; a <= 1; a++) for (var b = -1; b <= 1; b++) {
+        var c = grid[(gi + a) + ',' + (gj + b)]; if (!c) continue;
+        for (var t = 0; t < c.length; t++) {
+          var k = c[t], dy = (A[k][0] - q[0]) * 111320, dx = (A[k][1] - q[1]) * 111320 * cos, dd = dx * dx + dy * dy;
+          if (dd < bd) { bd = dd; best = k; }
+        }
+      }
+      out[j] = best >= 0 ? prof.d[best] : NaN;
+    }
+    o.src._loc = { key: key, v: out };
+    return out;
+  }
+  /** SVG path through (xs, ys), broken where x is missing or jumps (a detour, or a track that leaves the line). */
+  function gappedPath(xs, ys, X, Y, maxJump, stepI) {
+    var out = '', pen = false, last = null;
+    for (var q = 0; q < xs.length; q += stepI || 1) {
+      var x = xs[q], y = ys[q];
+      if (!isFinite(x) || !isFinite(y) || (last !== null && Math.abs(x - last) > maxJump)) { pen = false; if (!isFinite(x)) { last = null; continue; } }
+      out += (pen ? 'L' : 'M') + X(x).toFixed(1) + ',' + Y(y).toFixed(1);
+      pen = true; last = x;
+    }
+    return out;
+  }
+  function cmpMode() { return saved.cmpMode || 'effort'; }
+
   /** Cumulative estimated hours at each sample of the active profile (evaluated every ~100 m, interpolated). */
   function estimateCurve() {
     var key = prof ? prof.d.length + ':' + prof.d[prof.d.length - 1] + ':' + prof.e[prof.e.length >> 1] + ':' + JSON.stringify(timeCfg) : '';
@@ -1666,7 +1737,7 @@
       if (hoverMarker) { map.removeLayer(hoverMarker); hoverMarker = null; }
       return;
     }
-    var x = cg.X(prof.d[i]), y = cg.Y(prof.e[i]);
+    var x = cg.X(cg.ax[i]), y = cg.Y(prof.e[i]);
     xl.setAttribute('x1', x); xl.setAttribute('x2', x); xl.setAttribute('visibility', 'visible');
     dot.setAttribute('cx', x); dot.setAttribute('cy', y); dot.setAttribute('visibility', 'visible');
     var j0 = Math.max(0, i - 3), j1 = Math.min(prof.d.length - 1, i + 2);
@@ -1674,10 +1745,13 @@
     tip.textContent = fmtKm(prof.d[i]) + ' · ' + Math.round(prof.e[i]) + ' m · ' + (g >= 0 ? '+' : '') + Math.round(g) + '%' +
       (cg.tm ? ' · walked ' + fmtTime(cg.tm.walked[i]) + ' (' + new Date(cg.tm.t0 + cg.tm.walked[i] * 3600000).toTimeString().slice(0, 5) + ') · est. ' + fmtTime(cg.tm.est[i]) : '') +
       (cg.planEst ? ' · est. ' + fmtTime(cg.planEst[i]) : '') +
+      (cg.mode === 'effort' ? ' · ' + (cg.ax[i] / 1000).toFixed(1) + ' effort km' : '') +
       (cg.timed || []).map(function (o) {
-        if (prof.d[i] > o.d[o.d.length - 1]) return '';
-        var j = Math.min(o.d.length - 1, lowerBound(o.d, prof.d[i]));
-        return ' · ' + o.name + ' ' + fmtTime(o.walked[j]);
+        // the overlay sample nearest to this point on the current axis (by location: within ~30 m)
+        var xv = cg.ax[i], best = -1, bd = cg.mode === 'location' ? 30 : Infinity;
+        for (var j = 0; j < o.x.length; j++) { var dd = Math.abs(o.x[j] - xv); if (isFinite(dd) && dd < bd && isFinite(o.tw[j])) { bd = dd; best = j; } }
+        if (best < 0 || (cg.mode !== 'location' && xv > o.x[o.x.length - 1])) return '';
+        return ' · ' + o.name + ' ' + fmtTime(o.tw[best]);
       }).join('');
     tip.hidden = false;
     var tw = tip.offsetWidth; tip.style.left = Math.min(chartEl.clientWidth - tw - 4, Math.max(4, x + 8)) + 'px';
@@ -1702,7 +1776,7 @@
   function showSelection() {
     var r = chartEl.querySelector('#ch-sel');
     if (!sel || !prof || !cg) { if (r) r.setAttribute('width', 0); return; }
-    var xa = cg.X(prof.d[sel.a]), xb = cg.X(prof.d[sel.b]);
+    var xa = cg.X(cg.ax[sel.a]), xb = cg.X(cg.ax[sel.b]);
     if (r) { r.setAttribute('x', xa); r.setAttribute('width', xb - xa); }
     selLine.setLatLngs(prof.p.slice(sel.a, sel.b + 1));
     var s = sectionStats(sel.a, sel.b);
@@ -2040,7 +2114,7 @@
                 .map(function (l) {
                   // recorded tracks: their walked time too (cached with the profile)
                   if (l.prof.walked === undefined) l.prof.walked = walkedHours(l.pts, l.times, l.prof);
-                  return { d: l.prof.d, e: l.prof.e, color: l.color, name: l.name, walked: l.prof.walked };
+                  return { d: l.prof.d, e: l.prof.e, p: l.prof.p, src: l.prof, color: l.color, name: l.name, walked: l.prof.walked };
                 });
   }
   function renderOverlayLegend(extra) {
