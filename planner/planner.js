@@ -1637,14 +1637,26 @@
   }
   $('import').onchange = function () { var f = Array.prototype.slice.call(this.files); this.value = ''; importFiles(f); };
   $('lines-import').onclick = function () { $('import').click(); };
+  // ---- drop files anywhere on the page: tracks become lines, map images go to "My scanned maps" ----
   (function dropZone() {
-    var el = map.getContainer();
-    el.addEventListener('dragover', function (e) { if (e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0) { e.preventDefault(); el.classList.add('drop'); } });
-    el.addEventListener('dragleave', function () { el.classList.remove('drop'); });
-    el.addEventListener('drop', function (e) {
-      el.classList.remove('drop');
-      if (!e.dataTransfer || !e.dataTransfer.files.length) return;
-      e.preventDefault(); importFiles(e.dataTransfer.files);
+    var LINE_EXT = /\.(gpx|kml|geojson|json)$/i;
+    var depth = 0;
+    function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') >= 0; }
+    function show(on) { $('drop-overlay').hidden = !on; }
+    document.addEventListener('dragenter', function (e) { if (!hasFiles(e)) return; e.preventDefault(); depth++; show(true); });
+    document.addEventListener('dragover', function (e) { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+    document.addEventListener('dragleave', function (e) { if (!hasFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) show(false); });
+    document.addEventListener('drop', function (e) {
+      if (!hasFiles(e)) return;
+      e.preventDefault(); depth = 0; show(false);
+      var files = Array.prototype.slice.call(e.dataTransfer.files);
+      var lineFiles = files.filter(function (f) { return LINE_EXT.test(f.name); });
+      var mapFiles = files.filter(function (f) { return !LINE_EXT.test(f.name); });
+      if (lineFiles.length) importFiles(lineFiles);
+      if (mapFiles.length) {
+        if (Planner.addMapFiles) Planner.addMapFiles(mapFiles);
+        else toast('Could not add map images right now.');
+      }
     });
   })();
 

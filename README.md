@@ -13,4 +13,4 @@ A separate page for planning hiking and mountain routes; `index.html` is unchang
 - Your own maps: GeoTIFFs (e.g. Slingsby digital maps) and images with world files line up automatically; plain scans are placed with control points. Maps stay in the browser and are never uploaded.
 - Optional routing along `access=private` paths (e.g. club huts), using the relaxed BRouter profiles in `planner/profiles/`.
 - Lines: several routes and tracks at once, like layers. Tick which ones to show, click Edit on the one to work on (each keeps its own undo history), give each a colour, overlay their elevation profiles, duplicate a line to try a variant. Recorded tracks show their date and duration.
-- Import GPX, KML and GeoJSON (several files at once, or drag them onto the map); export any line as GPX.
+- Import GPX, KML and GeoJSON (several files at once); export any line as GPX. Files can be dropped anywhere on the page: tracks become lines, map images (with their side files) go to My scanned maps.

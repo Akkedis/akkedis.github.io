@@ -173,6 +173,10 @@
 
   $('gr-add').onchange = function () {
     var files = Array.prototype.slice.call(this.files); this.value = '';
+    addMapFiles(files);
+  };
+  /** Add map images (with any side files); also used when files are dropped on the page. */
+  function addMapFiles(files) {
     var images = files.filter(function (f) { return !SIDE_EXT.test(f.name); });
     if (!images.length) { P.toast('Choose the map image itself (.tif, .jpg, .png), together with any side files.', 6000); return; }
     images.forEach(function (f) {
@@ -201,7 +205,8 @@
         });
       }).catch(function (e) { P.toast('Could not open ' + f.name + ': ' + e.message, 8000); });
     });
-  };
+  }
+  P.addMapFiles = addMapFiles;
   /** Browsers cannot show TIFFs directly: render one to a PNG (at most 8000 px across) for the control-point workflow. */
   function toDisplayable(file, r) {
     if (!/\.tiff?$/i.test(file.name)) return Promise.resolve(file);
