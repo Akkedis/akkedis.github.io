@@ -1542,7 +1542,9 @@
       };
       li.querySelector('[data-a=exp]').onclick = function () { exportLine(l); };
       li.querySelector('[data-a=del]').onclick = function () {
-        if ((isActive ? pts : l.pts).length > 1 && !confirm('Delete "' + l.name + '"?')) return;
+        var n = (isActive ? pts : l.pts).length;
+        if (!confirm('Delete the line "' + l.name + '"' + (n > 1 ? ' (' + fmtKm(totalLength(isActive ? pts : l.pts)) + ')' : ' (empty)') +
+                     '?\n\nThis cannot be undone. Use Export first if you want to keep a copy.')) return;
         if (l.layer) map.removeLayer(l.layer);
         lines.splice(lines.indexOf(l), 1);
         if (isActive) {
