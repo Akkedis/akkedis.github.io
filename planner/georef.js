@@ -24,18 +24,28 @@
   }
   function save(rec) {
     var clean = { id: rec.id, name: rec.name, kind: rec.kind || 'image', blob: rec.blob, side: rec.side || null, w: rec.w, h: rec.h,
-                  gcps: rec.gcps || [], opacity: rec.opacity, visible: rec.visible, method: rec.method || 'auto' };
+                  gcps: rec.gcps || [], opacity: rec.opacity, visible: rec.visible, method: rec.method || 'auto', adjust: rec.adjust || null };
     return tx('readwrite', function (st) { st.put(clean); }).catch(function (e) { P.toast('Could not save map: ' + e.message, 6000); });
   }
 
   var maps = [];   // records + runtime fields (url, overlay)
 
   // ---------------- transform: see warp.js ----------------
+  function applyColours(rec) {
+    var lay = rec.kind === 'raster' ? rec.layer : rec.overlay;
+    if (lay && map.hasLayer(lay) && P.adjust) P.adjust.apply(lay, rec.adjust, rec.id);
+  }
+  /** An image or canvas of the whole map, for "Auto white". */
+  function colourSource(rec) {
+    if (rec.kind === 'raster') { var o = rec.layer && rec.layer._ovs; return o && o.length ? o[o.length - 1].canvas : null; }
+    return rec.bmp || null;
+  }
   function updateOverlay(rec) {
     if (rec.kind === 'raster') {
       if (!rec.layer) return;
       rec.layer.setOpacity(rec.opacity);
       if (rec.visible && !map.hasLayer(rec.layer)) { rec.layer.addTo(map); prepareLayer(rec); }
+      applyColours(rec);
       if (!rec.visible && map.hasLayer(rec.layer)) map.removeLayer(rec.layer);
       return;
     }
@@ -46,6 +56,7 @@
     if (!rec.overlay) rec.overlay = new Warp.MeshLayer(rec.bmp, rec.w, rec.h, { opacity: rec.opacity });
     rec.overlay.setFit(f);
     if (rec.visible && !map.hasLayer(rec.overlay)) rec.overlay.addTo(map);
+    applyColours(rec);
     if (!rec.visible && map.hasLayer(rec.overlay)) map.removeLayer(rec.overlay);
   }
 
@@ -58,7 +69,7 @@
       li.innerHTML = '<div class="li-top"><input type="checkbox" title="Show on map"><span class="name"></span></div>' +
         (isRaster ? '<div class="hint" style="margin:2px 0">Georeferenced automatically' + (rec.crsName ? ' (' + rec.crsName + ')' : '') + (rec.status ? ' &middot; ' + rec.status : '') + '</div>' : '') +
         '<input type="range" min="0" max="1" step="0.05" title="Opacity">' +
-        '<div class="li-btns">' + (isRaster ? '' : '<button data-a="edit">Control points (' + rec.gcps.length + ')</button>') + '<button data-a="zoom">Zoom</button>' +
+        '<div class="li-btns">' + (isRaster ? '' : '<button data-a="edit">Control points (' + rec.gcps.length + ')</button>') + '<button data-a="zoom">Zoom</button><button data-a="col" title="Brightness, contrast, saturation and colour balance">Colours</button>' +
         (isRaster ? '' : '<button data-a="export" title="Save the control points as a small JSON file">Export points</button>') + '<button data-a="del">Delete</button></div>';
       li.querySelector('.name').textContent = rec.name;
       li.title = rec.name;
@@ -74,6 +85,15 @@
       };
       rg.onchange = function () { save(rec); };
       if (!isRaster) li.querySelector('[data-a=edit]').onclick = function () { openEditor(rec); };
+      var colBtn = li.querySelector('[data-a=col]');
+      colBtn.onclick = function () {
+        var open = li.querySelector('.adj');
+        if (open) { open.remove(); rec.adjOpen = false; return; }
+        rec.adjust = P.adjust.make(rec.adjust); rec.adjOpen = true;
+        li.appendChild(P.adjust.ui(rec.adjust, function () { applyColours(rec); clearTimeout(rec.adjSave); rec.adjSave = setTimeout(function () { save(rec); }, 400); },
+                                   function () { return colourSource(rec); }));
+      };
+      if (rec.adjOpen) setTimeout(function () { colBtn.onclick(); }, 0);
       li.querySelector('[data-a=zoom]').onclick = function () {
         if (isRaster) { if (rec.raster) map.fitBounds(L.latLngBounds(rec.raster.cornerLatLngs)); return; }
         if (!rec.fit) { P.toast('Add at least 2 control points first.'); return; }

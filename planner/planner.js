@@ -1852,6 +1852,108 @@
   changed({});
   loadLines();
 
+  // ======================================================================
+  //  Colour adjustment for map layers (display only: CSS filters, the files are never changed)
+  // ======================================================================
+  var ADJ_DEFAULT = { b: 1, c: 1, s: 1, warm: 0, tint: 0, auto: [1, 1, 1] };
+  var svgDefs = (function () {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('width', 0); svg.setAttribute('height', 0); svg.style.position = 'absolute';
+    var defs = document.createElementNS(svg.namespaceURI, 'defs'); svg.appendChild(defs); document.body.appendChild(svg);
+    return defs;
+  })();
+  function isDefault(a) { return !a || (a.b === 1 && a.c === 1 && a.s === 1 && !a.warm && !a.tint && (!a.auto || a.auto.join() === '1,1,1')); }
+  /** CSS filter for an adjustment; channel gains (white balance) go through an SVG colour matrix. */
+  function adjFilter(a, id) {
+    if (isDefault(a)) return '';
+    var g = a.auto || [1, 1, 1];
+    var gr = g[0] * (1 + 0.18 * a.warm) * (1 - 0.06 * a.tint), gg = g[1] * (1 + 0.14 * a.tint), gb = g[2] * (1 - 0.25 * a.warm) * (1 - 0.06 * a.tint);
+    var fid = 'cf-' + id, f = document.getElementById(fid);
+    if (!f) {
+      f = document.createElementNS('http://www.w3.org/2000/svg', 'filter'); f.id = fid; f.setAttribute('color-interpolation-filters', 'sRGB');
+      f.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'feColorMatrix')); svgDefs.appendChild(f);
+    }
+    f.firstChild.setAttribute('type', 'matrix');
+    f.firstChild.setAttribute('values', [gr, 0, 0, 0, 0, 0, gg, 0, 0, 0, 0, 0, gb, 0, 0, 0, 0, 0, 1, 0].join(' '));
+    return 'url(#' + fid + ') brightness(' + a.b + ') contrast(' + a.c + ') saturate(' + a.s + ')';
+  }
+  function applyAdjust(layer, a, id) {
+    var el = layer && layer.getContainer && layer.getContainer();
+    if (el) el.style.filter = adjFilter(a, id);
+  }
+  /** Gains that make the paper (the brightest common colour) white, measured from a canvas or image. */
+  function autoWhite(source) {
+    var c = document.createElement('canvas'), w = 400, h = Math.max(1, Math.round(400 * source.height / source.width));
+    c.width = w; c.height = h;
+    var g = c.getContext('2d'); g.drawImage(source, 0, 0, w, h);
+    var d = g.getImageData(0, 0, w, h).data, lum = [];
+    for (var i = 0; i < d.length; i += 4) if (d[i + 3] > 200) lum.push([d[i] + d[i + 1] + d[i + 2], i]);
+    if (!lum.length) return [1, 1, 1];
+    lum.sort(function (a, b) { return b[0] - a[0]; });
+    // the brightest 5 % (excluding the very top, which can be glare or the white border) is taken as the paper
+    var lo = Math.floor(lum.length * 0.01), hi = Math.max(lo + 1, Math.floor(lum.length * 0.06)), sum = [0, 0, 0];
+    for (var k = lo; k < hi; k++) { var j = lum[k][1]; sum[0] += d[j]; sum[1] += d[j + 1]; sum[2] += d[j + 2]; }
+    var n = hi - lo, ref = Math.max(sum[0], sum[1], sum[2]) / n;
+    return sum.map(function (v) { var m = v / n; return Math.min(1.6, Math.max(0.6, ref / Math.max(m, 1) * (250 / Math.max(ref, 1)))); });
+  }
+  /** Sliders for an adjustment object; onChange() is called after every change. getSource() returns an image/canvas for Auto white, or null. */
+  function adjustUI(a, onChange, getSource) {
+    var box = document.createElement('div'); box.className = 'adj';
+    var defs = [['b', 'Brightness', 0.5, 1.6, 0.02], ['c', 'Contrast', 0.5, 2, 0.02], ['s', 'Saturation', 0, 2.5, 0.05],
+                ['warm', 'Warmth', -1, 1, 0.05], ['tint', 'Tint', -1, 1, 0.05]];
+    var inputs = {};
+    defs.forEach(function (d) {
+      var row = document.createElement('label'); row.className = 'adj-row';
+      row.innerHTML = '<span></span><input type="range"><output></output>';
+      row.querySelector('span').textContent = d[1];
+      var inp = row.querySelector('input'), out = row.querySelector('output');
+      inp.min = d[2]; inp.max = d[3]; inp.step = d[4]; inp.value = a[d[0]];
+      var show = function () { out.textContent = d[0] === 'warm' || d[0] === 'tint' ? (a[d[0]] > 0 ? '+' : '') + Math.round(a[d[0]] * 100) : Math.round(a[d[0]] * 100) + '%'; };
+      inp.oninput = function () { a[d[0]] = +inp.value; show(); onChange(); };
+      inp.ondblclick = function () { a[d[0]] = ADJ_DEFAULT[d[0]]; inp.value = a[d[0]]; show(); onChange(); };
+      show(); inputs[d[0]] = { inp: inp, show: show };
+      box.appendChild(row);
+    });
+    var btns = document.createElement('div'); btns.className = 'btns';
+    if (getSource) {
+      var au = document.createElement('button'); au.textContent = 'Auto white'; au.title = 'Make the paper white (removes a yellow or grey scan tint)';
+      au.onclick = function () {
+        var src = getSource();
+        Promise.resolve(src).then(function (img) {
+          if (!img) { toast('Show the map first, then try again.'); return; }
+          a.auto = autoWhite(img); onChange();
+        });
+      };
+      btns.appendChild(au);
+    }
+    var rs = document.createElement('button'); rs.textContent = 'Reset';
+    rs.onclick = function () {
+      Object.keys(ADJ_DEFAULT).forEach(function (k) { a[k] = Array.isArray(ADJ_DEFAULT[k]) ? ADJ_DEFAULT[k].slice() : ADJ_DEFAULT[k]; });
+      Object.keys(inputs).forEach(function (k) { inputs[k].inp.value = a[k]; inputs[k].show(); });
+      onChange();
+    };
+    btns.appendChild(rs);
+    box.appendChild(btns);
+    return box;
+  }
+  function newAdjust(o) { var a = JSON.parse(JSON.stringify(ADJ_DEFAULT)); if (o) Object.keys(o).forEach(function (k) { a[k] = o[k]; }); return a; }
+
+  // ---- base map colours, remembered per base layer ----
+  saved.baseAdjust = saved.baseAdjust || {};
+  function currentBaseName() { var n = null; Object.keys(baseMaps).forEach(function (k) { if (map.hasLayer(baseMaps[k])) n = k; }); return n; }
+  function renderBaseAdjust() {
+    var name = currentBaseName(), host = $('base-adjust');
+    if (!host || !name) return;
+    var a = saved.baseAdjust[name] = newAdjust(saved.baseAdjust[name]);
+    host.innerHTML = '';
+    var cap = document.createElement('div'); cap.className = 'hint'; cap.textContent = 'For: ' + name; host.appendChild(cap);
+    host.appendChild(adjustUI(a, function () { applyAdjust(baseMaps[name], a, 'base'); persist(); }, null));
+    applyAdjust(baseMaps[name], a, 'base');
+  }
+  map.on('baselayerchange', function () { setTimeout(renderBaseAdjust, 0); });
+  renderBaseAdjust();
+
+  Planner.adjust = { ui: adjustUI, apply: applyAdjust, make: newAdjust };
   Planner.elevation = { load: loadDem, at: elevSync };
   Planner.getTrack = function () { return pts.slice(); };
   Planner.stats = function () { return prof ? sectionStats(0, prof.d.length - 1) : null; };

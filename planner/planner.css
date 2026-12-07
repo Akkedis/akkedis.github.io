@@ -128,3 +128,11 @@ body.gr-open #main { margin-right: min(46vw, 640px); }
 .pp-head.measuring .legend, .pp-head.measuring #pp-lines { display: none; }
 #measure-box button { padding: 0 6px; font-size: 12px; margin-left: 4px; }
 #pp-sel:empty { flex: 1; }
+
+/* colour adjustment */
+.adj { margin: 4px 0; }
+.adj-row { display: grid; grid-template-columns: 70px 1fr 40px; align-items: center; gap: 6px; font-size: 12px; margin: 2px 0; }
+.adj-row input[type=range] { width: 100%; }
+.adj-row output { text-align: right; color: #555; font-variant-numeric: tabular-nums; }
+.adj-details { margin: 6px 0; }
+.adj-details summary { cursor: pointer; font-size: 13px; }
