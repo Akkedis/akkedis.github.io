@@ -2272,7 +2272,7 @@
         if (cg.tm || !Planner.clockAt) return '';
         var est = Planner.estimate(); if (!est || !isFinite(est[i])) return '';
         var ss = Planner.sunState && Planner.sunState(), sc = ss && ss.prof === prof && ss.cats ? ss.cats[i] : '';
-        return (cg.planEst ? '' : ' · ~' + fmtTime(est[i])) + ' at ' + Planner.clockAt(est[i]) +
+        return (cg.planEst ? '' : ' · ~' + fmtTime(est[i])) + ' at ' + (Planner.clockAtIndex ? Planner.clockAtIndex(i) : Planner.clockAt(est[i])) +
           ({ sun: ' ☀', low: ' ☀ low', trees: ' 🌳 tree shade', shade: ' ⛰ shade', dusk: ' twilight', night: ' 🌙 dark' }[sc] || '');
       })() +
       (cg.mode === 'effort' ? ' · ' + (cg.ax[i] / 1000).toFixed(1) + ' effort km' : '') +

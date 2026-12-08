@@ -11,7 +11,8 @@
   var NEAR = 250;       // metres: waypoints this close to the line are placed along it (profile, days)
 
   function wpts() { var al = P.activeLine(); if (!al) return []; if (!al.wpts) al.wpts = []; return al.wpts; }
-  function save() { P.saveLines(); }
+  var selfEmit = false;
+  function save() { P.saveLines(); selfEmit = true; P.emit('waypoints'); selfEmit = false; }
 
   // ---------------- along the line ----------------
   /** For each waypoint of the active line: the nearest profile sample (index) if within NEAR metres. */
@@ -39,15 +40,8 @@
     });
     return out;
   }
-  /** Day number (0-based) and clock time for profile sample i. */
-  function clockAt(i, dayList) {
-    var est = P.estimate(); if (!est || !P.startDate) return null;
-    var st = P.startDate(), k = 0;
-    while (k < dayList.length - 1 && i > dayList[k].i1) k++;
-    var h = dayList.length ? P.walkTime(dayList[k].i0, i) + (i > dayList[k].i0 ? 0 : 0) : est[i];
-    var d = new Date(st.getTime() + k * 864e5 + h * 3600000);
-    return { day: k, d: d, text: (k ? 'day ' + (k + 1) + ' ' : '') + (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes() };
-  }
+  /** Clock time at profile sample i (from the shared day-by-day schedule in sun.js). */
+  function clockAt(i) { var t = P.clockAtIndex ? P.clockAtIndex(i) : ''; return t ? { text: t } : null; }
 
   // ---------------- map markers and the editor ----------------
   var layer = L.layerGroup().addTo(map);
@@ -56,7 +50,9 @@
     return L.divIcon({ className: 'wpt' + (active ? '' : ' wpt-other') + (w.sleep ? ' wpt-sleep' : ''), iconSize: [24, 24], iconAnchor: [12, 24], popupAnchor: [0, -22],
       html: '<b><span>' + t[0] + '</span></b>' + (w.name && map.getZoom() >= 13 ? '<span class="wpt-lab">' + esc(w.name) + '</span>' : '') });
   }
+  var rendering = false;
   function render() {
+    rendering = true;
     layer.clearLayers();
     var al = P.activeLine();
     P.allLines().forEach(function (l) {
@@ -73,6 +69,7 @@
       });
     });
     renderPanel();
+    rendering = false;
   }
   function editorHtml(w) {
     return '<div class="wpt-ed"><input class="we-name" type="text" placeholder="Name" value="' + esc(w.name || '') + '">' +
@@ -162,7 +159,7 @@
     return s;
   });
   P.on('profile', render);
-  P.on('waypoints', render);
+  P.on('waypoints', function () { if (selfEmit) renderPanel(); else if (!rendering) render(); });
   P.on('timecfg', renderPanel);
   P.on('startchange', renderPanel);
   map.on('zoomend', render);

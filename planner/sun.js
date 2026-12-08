@@ -48,6 +48,39 @@
   function clock(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
   P.startDate = startDate;
 
+  // ---------------- the schedule: clock time at each point, day by day ----------------
+  // Waypoints marked "end of day" (camps, huts) split the line into days; each day starts at the start time on the next date.
+  // Long stops (lunch) count once a day, halfway through that day's walking.
+  var schedCache = null;
+  function schedule() {
+    var prof = P.profile(), est = P.estimate(); if (!prof || !est || est.length < 2) return null;
+    var n = est.length, st = startDate(), ls = (P.timeCfg().stops || 0) / 60, cuts = [];
+    if (P.waypoints) P.waypoints.placed().forEach(function (p) { if (p.w.sleep && p.i > 0 && p.i < n - 1 && cuts.indexOf(p.i) < 0) cuts.push(p.i); });
+    cuts.sort(function (a, b) { return a - b; });
+    var key = st.getTime() + ':' + est[n - 1] + ':' + ls + ':' + cuts.join(',');
+    if (schedCache && schedCache.prof === prof && schedCache.key === key) return schedCache.v;
+    // walking time without the long stop that the estimate puts halfway through the whole line
+    var base = est;
+    if (ls > 0) { for (var k = 1; k < n; k++) if (est[k] - est[k - 1] >= ls * 0.98) { var kk = k; base = est.map(function (v, i) { return i >= kk ? v - ls : v; }); break; } }
+    var bounds = [0].concat(cuts, [n - 1]), t = new Float64Array(n), day = new Int16Array(n), days = [];
+    for (var d = 0; d < bounds.length - 1; d++) {
+      var i0 = bounds[d], i1 = bounds[d + 1]; if (i1 <= i0) continue;
+      var t0 = st.getTime() + days.length * 864e5, dur = base[i1] - base[i0];
+      for (var i = i0; i <= i1; i++) { var h = base[i] - base[i0]; if (ls && h > dur / 2) h += ls; t[i] = t0 + h * 3600000; day[i] = days.length; }
+      var q = prof.p[i0];
+      days.push({ i0: i0, i1: i1, start: new Date(t0), finish: new Date(t0 + (dur + ls) * 3600000), sun: times(new Date(t0), q[0], q[1]) });
+    }
+    var v = { t: t, day: day, days: days };
+    schedCache = { prof: prof, key: key, v: v };
+    return v;
+  }
+  P.schedule = schedule;
+  /** "08:46", or "day 2 08:46" on a multi-day line, for profile sample i. */
+  P.clockAtIndex = function (i) {
+    var sc = schedule(); if (!sc || !sc.t[i]) return '';
+    return (sc.days.length > 1 ? 'day ' + (sc.day[i] + 1) + ' ' : '') + clock(new Date(sc.t[i]));
+  };
+
   var box = document.createElement('details'); box.id = 'day'; box.className = 'day fold';
   var slot = U.$('day-slot');
   if (slot) slot.appendChild(box); else { var statsEl = U.$('stats'); statsEl.parentNode.insertBefore(box, statsEl.nextSibling); }
@@ -127,7 +160,8 @@
   function analyse() {
     var prof = P.profile(), est = P.estimate();
     if (!prof || !est || prof.p.length < 2) { state = { prof: null, cats: null, key: '' }; renderInfo(); P.redraw(); return; }
-    var t0 = startDate().getTime(), key = prof.d.length + ':' + prof.d[prof.d.length - 1] + ':' + t0 + ':' + est[est.length - 1];
+    var sc = schedule(); if (!sc) return;
+    var key = prof.d.length + ':' + prof.d[prof.d.length - 1] + ':' + sc.t[0] + ':' + sc.t[sc.t.length - 1] + ':' + sc.days.length;
     if (state.prof === prof && state.key === key) { renderInfo(); return; }
     // load the elevation tiles around the line (shadows can be cast from a few km away)
     var s0 = 90, w0 = 180, n0 = -90, e0 = -180;
@@ -143,7 +177,7 @@
       var n = prof.p.length, cats = new Array(n), step = 5, last = null;
       for (var i = 0; i < n; i++) {
         if (i % step && i !== n - 1 && last) { cats[i] = last; continue; }
-        var t = new Date(t0 + est[i] * 3600000), q = prof.p[i], s = position(t, q[0], q[1]);
+        var t = new Date(sc.t[i]), q = prof.p[i], s = position(t, q[0], q[1]);
         var c = s.alt < -6 ? 'night' : s.alt < -0.833 ? 'dusk' : shaded(q, prof.e[i] + 2, s) ? 'shade' : polys.length && inForest(q, polys) ? 'trees' : s.alt < 10 ? 'low' : 'sun';
         cats[i] = last = c;
       }
@@ -154,18 +188,22 @@
   function renderInfo() {
     var el = U.$('day-info'), sunEl = U.$('sun-info'), prof = P.profile(), est = P.estimate();
     if (!prof || !est || prof.p.length < 2) { el.innerHTML = ''; sunEl.innerHTML = '<div class="hint">Draw or open a line.</div>'; U.$('day-sum').textContent = ''; U.$('sun-sum').textContent = ''; return; }
-    var st = startDate(), q = prof.p[0], tt = times(st, q[0], q[1]), totalH = P.walkTime(0, prof.d.length - 1);
-    var fin = new Date(st.getTime() + totalH * 3600000), html = '';
-    var ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - fin) / 3600000 : 0;
-    html += '<div>Finish ~<b>' + clock(fin) + '</b>' + (fin.getDate() !== st.getDate() ? ' <span class="hint">(next day)</span>' : '') +
-      (ok ? ' · sunrise ' + clock(tt.sunrise) + ' · sunset <b>' + clock(tt.sunset) + '</b>' : '') + '</div>';
-    if (ok && st < tt.sunrise) html += '<div class="day-warn">Starts ' + U.fmtTime((tt.sunrise - st) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')</div>';
-    if (ok) html += spare >= 0 ? '<div class="day-ok">' + U.fmtTime(spare) + ' of daylight to spare</div>'
-      : '<div class="day-warn">Finishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')</div>';
+    var sc = schedule(), st = startDate(), html = '', multi = sc.days.length > 1, late = false, fin = sc.days[sc.days.length - 1].finish;
+    sc.days.forEach(function (dy, k) {
+      var tt = dy.sun, ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - dy.finish) / 3600000 : 0;
+      if (ok && spare < 0) late = true;
+      html += '<div class="' + (multi ? 'day-line' : '') + '">' + (multi ? '<b>Day ' + (k + 1) + '</b> <span class="hint">' + dy.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + '</span> ' +
+        clock(dy.start) + ' → ' : 'Finish ') + '~<b>' + clock(dy.finish) + '</b>' + (dy.finish.getDate() !== dy.start.getDate() ? ' <span class="hint">(next day)</span>' : '') +
+        (ok ? (multi ? ' · sunset ' + clock(tt.sunset) : ' · sunrise ' + clock(tt.sunrise) + ' · sunset <b>' + clock(tt.sunset) + '</b>') : '') + '</div>';
+      if (ok && dy.start < tt.sunrise) html += '<div class="day-warn">' + (multi ? 'Day ' + (k + 1) + ' starts ' : 'Starts ') + U.fmtTime((tt.sunrise - dy.start) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')</div>';
+      if (ok) html += spare >= 0 ? '<div class="day-ok">' + (multi ? '&nbsp; ' : '') + U.fmtTime(spare) + ' of daylight to spare</div>'
+        : '<div class="day-warn">' + (multi ? '&nbsp; ' : '') + 'Finishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')</div>';
+    });
+    if (multi) html += '<div class="hint">Days split at waypoints marked “end of day”; each day starts at ' + clock(st) + '.</div>';
     var sunHtml = '', sunSum = '';
     if (state.cats && state.prof === prof) {
       var hrs = {}, cats = state.cats;
-      for (var i = 1; i < cats.length; i++) hrs[cats[i]] = (hrs[cats[i]] || 0) + (est[i] - est[i - 1]);
+      for (var i = 1; i < cats.length; i++) { var dh = (sc.t[i] - sc.t[i - 1]) / 3600000; if (dh > 0 && dh < 6) hrs[cats[i]] = (hrs[cats[i]] || 0) + dh; }
       sunHtml = '<div class="day-sun">' + Object.keys(CAT).filter(function (k) { return hrs[k] > 1 / 60; }).map(function (k) {
         return '<span><i style="background:' + CAT[k][1] + '"></i>' + CAT[k][0] + ' <b>' + U.fmtTime(hrs[k]) + '</b></span>'; }).join('') + '</div>' +
         '<div class="hint">Terrain shadows from the ~30 m terrain model' + (state.trees ? '; tree shade from forest and woodland mapped in OpenStreetMap' : '') + '.</div>';
@@ -174,7 +212,7 @@
     } else if (state.prof === prof) sunHtml = '<div class="hint">Working out sun and shade…</div>';
     el.innerHTML = html; sunEl.innerHTML = sunHtml;
     U.$('sun-sum').textContent = sunSum;
-    U.$('day-sum').textContent = 'start ' + clock(st) + ' · finish ' + clock(fin) + (ok && spare < 0 ? ' · after dark!' : '');
+    U.$('day-sum').textContent = (multi ? sc.days.length + ' days · ' : 'start ' + clock(st) + ' · ') + 'finish ' + (multi ? 'day ' + sc.days.length + ' ' : '') + clock(fin) + (late ? ' · after dark!' : '');
   }
   var timer = null;
   function update() { clearTimeout(timer); timer = setTimeout(analyse, 400); renderInfo(); }
@@ -196,22 +234,23 @@
       }
     }
     // where along the line the sun sets (from the estimate)
-    var est = P.estimate(), prof = ctx.prof;
-    if (est && ctx.mode !== 'location') {
-      var st = startDate(), q = prof.p[0], tt = times(st, q[0], q[1]);
+    var sc = schedule();
+    if (sc && ctx.mode !== 'location') sc.days.forEach(function (dy) {
+      var tt = dy.sun;
       [['sunset', tt.sunset], ['sunrise', tt.sunrise]].forEach(function (pr) {
         if (isNaN(pr[1])) return;
-        var hAt = (pr[1] - st) / 3600000;
-        if (hAt <= 0 || hAt >= est[est.length - 1]) return;
-        var k = 0; while (k < est.length - 1 && est[k] < hAt) k++;
+        var ms = pr[1].getTime();
+        if (ms <= sc.t[dy.i0] || ms >= sc.t[dy.i1 - 1]) return;
+        var k = dy.i0; while (k < dy.i1 && sc.t[k] < ms) k++;
         var x = ctx.X(ctx.ax[k]);
         if (!isFinite(x)) return;
         s += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + ctx.top + '" y2="' + (ctx.top + ctx.h) + '" stroke="#e65100" stroke-dasharray="4 3"/>' +
           '<text x="' + (x + 3).toFixed(1) + '" y="' + (ctx.top + 16) + '" font-size="11" fill="#e65100">' + (pr[0] === 'sunset' ? '🌇 sunset ' : '🌅 sunrise ') + clock(pr[1]) + '</text>';
       });
-    }
+    });
     return s;
   });
   P.sunState = function () { return state; };
   P.clockAt = function (h) { return clock(new Date(startDate().getTime() + h * 3600000)); };
+  P.on('waypoints', update);
 })();

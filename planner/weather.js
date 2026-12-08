@@ -92,22 +92,33 @@
   function weatherRoute() {
     var prof = P.profile(), est = P.estimate();
     if (!prof || !est) { P.toast('Draw or open a line first.', 3000); return; }
-    var st = P.startDate ? P.startDate() : new Date(), n = prof.p.length, hiI = 0;
+    var st = P.startDate ? P.startDate() : new Date(), n = prof.p.length, hiI = 0, sc = P.schedule ? P.schedule() : null;
     for (var i = 0; i < n; i++) if (prof.e[i] > prof.e[hiI]) hiI = i;
     var spots = [{ name: 'Start', i: 0 }, { name: 'High point', i: hiI }, { name: 'Finish', i: n - 1 }];
     if (hiI === 0 || hiI === n - 1) spots.splice(1, 1);
+    // several days: also each overnight stop, and each day's high point
+    if (sc && sc.days.length > 1) {
+      spots = [{ name: 'Start', i: 0 }];
+      sc.days.forEach(function (dy, k) {
+        var h = dy.i0; for (var j = dy.i0; j <= dy.i1; j++) if (prof.e[j] > prof.e[h]) h = j;
+        if (h !== dy.i0 && h !== dy.i1) spots.push({ name: 'Day ' + (k + 1) + ' high point', i: h });
+        spots.push({ name: k === sc.days.length - 1 ? 'Finish' : 'End of day ' + (k + 1), i: dy.i1, day: k });
+      });
+    }
+    var atTime = function (s) { return sc ? new Date(s.day !== undefined ? sc.days[s.day].finish.getTime() : sc.t[s.i]) : new Date(st.getTime() + est[s.i] * 3600000); };
+    var lastT = sc ? sc.days[sc.days.length - 1].finish : new Date(st.getTime() + est[n - 1] * 3600000);
     var days = (st - Date.now()) / 864e5;
     open('<div class="wx-head"><b>Weather along the line</b><span class="hint"> · loading…</span></div>');
-    if (days > 15.5) { open('<div class="wx-head"><b>Weather along the line</b></div><p class="hint">The start (' + st.toLocaleDateString() + ') is more than 16 days away: no forecast yet.</p>'); return; }
+    if ((lastT - Date.now()) / 864e5 > 15.9) { open('<div class="wx-head"><b>Weather along the line</b></div><p class="hint">The start (' + st.toLocaleDateString() + ') is more than 16 days away: no forecast yet.</p>'); return; }
     Promise.all(spots.map(function (s) { var q = prof.p[s.i]; return forecast(q[0], q[1], prof.e[s.i]); })).then(function (all) {
       var rows = '', worst = { gust: 0, rain: 0, tmin: 99, tmax: -99 };
       spots.forEach(function (s, k) {
-        var js = all[k], at = new Date(st.getTime() + est[s.i] * 3600000), hi = hourIndex(js, at), hz = js.hourly;
+        var js = all[k], at = atTime(s), hi = hourIndex(js, at), hz = js.hourly;
         if (hi < 0) { rows += '<tr><td>' + s.name + '</td><td colspan="5" class="hint">outside the forecast</td></tr>'; return; }
         var w = wx(hz.weather_code[hi]);
         worst.gust = Math.max(worst.gust, hz.wind_gusts_10m[hi]); worst.rain = Math.max(worst.rain, hz.precipitation_probability[hi] || 0);
         worst.tmin = Math.min(worst.tmin, hz.apparent_temperature[hi]); worst.tmax = Math.max(worst.tmax, hz.temperature_2m[hi]);
-        rows += '<tr><td><b>' + s.name + '</b><br><span class="hint">' + P.clockAt(est[s.i]) + ' · ' + Math.round(prof.e[s.i]) + ' m</span></td><td class="wx-ic" title="' + w[1] + '">' + w[0] + '</td>' +
+        rows += '<tr><td><b>' + s.name + '</b><br><span class="hint">' + (sc && sc.days.length > 1 ? at.toLocaleDateString(undefined, { weekday: 'short' }) + ' ' : '') + (at.getHours() < 10 ? '0' : '') + at.getHours() + ':' + (at.getMinutes() < 10 ? '0' : '') + at.getMinutes() + ' · ' + Math.round(prof.e[s.i]) + ' m</span></td><td class="wx-ic" title="' + w[1] + '">' + w[0] + '</td>' +
           '<td><b>' + Math.round(hz.temperature_2m[hi]) + '°</b><br><span class="hint">feels ' + Math.round(hz.apparent_temperature[hi]) + '°</span></td>' +
           '<td>' + (hz.precipitation_probability[hi] != null ? hz.precipitation_probability[hi] + '%' : '') + (hz.precipitation[hi] >= 0.1 ? '<br>' + hz.precipitation[hi].toFixed(1) + ' mm' : '') + '</td>' +
           '<td>' + windArrow(hz.wind_direction_10m[hi]) + Math.round(hz.wind_speed_10m[hi]) + '<br><span class="hint">gusts ' + Math.round(hz.wind_gusts_10m[hi]) + '</span></td>' +
