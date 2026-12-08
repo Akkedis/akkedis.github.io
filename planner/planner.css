@@ -229,3 +229,37 @@ details.help p { margin-top: 2px; }
 .vtx-mid:hover { background: #fff; box-shadow: 0 0 0 2px #fff, 0 0 0 4px #000; }
 path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 @keyframes ring-pulse { 0%, 100% { stroke-opacity: 1; } 50% { stroke-opacity: .35; } }
+
+/* ---------- place search ---------- */
+.search-ctl { position: absolute; top: 10px; left: 54px; z-index: 800; background: #fff; }
+.search-ctl input { width: 300px; border: none; padding: 6px 9px; border-radius: 4px; outline: none; font-size: 13px; }
+.search-ctl input:focus { box-shadow: 0 0 0 2px #c2185b55; }
+.search-res { position: absolute; top: 100%; left: 0; width: 340px; max-height: 60vh; overflow-y: auto; background: #fff; border: 1px solid #ccc;
+  border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.2); margin-top: 3px; z-index: 1000; }
+.search-res .sr { display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid #eee; border-radius: 0; padding: 5px 8px; }
+.search-res .sr.hi, .search-res .sr:hover { background: #fde7ef; }
+.search-res .sr-t { color: #c2185b; font-size: 11px; margin-left: 6px; }
+.search-res small { display: block; color: #777; font-size: 11px; }
+.search-res .sr-msg { padding: 8px; color: #666; font-size: 12px; }
+.search-pin span { display: block; width: 22px; height: 22px; background: #c2185b; border: 2px solid #fff; border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg); box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.pop-place .pp-coord { font-size: 12px; margin: 4px 0; color: #444; }
+.pop-place .pp-ele { font-size: 12px; color: #444; }
+.pop-place .btns button { font-size: 12px; padding: 2px 6px; }
+
+/* ---------- way types & surfaces ---------- */
+.ways { margin-top: 6px; font-size: 12px; }
+.ways details > summary { font-size: 13px; }
+.wv { margin: 5px 0 7px; }
+.wv-h { display: flex; justify-content: space-between; color: #555; font-size: 11px; text-transform: uppercase; letter-spacing: .03em; }
+.wv-h label { text-transform: none; letter-spacing: 0; color: #888; display: flex; align-items: center; gap: 2px; }
+.wv-h input { margin: 0; }
+.wv-bar { display: flex; height: 9px; border-radius: 3px; overflow: hidden; margin: 2px 0 3px; background: #eee; }
+.wv-bar i { display: block; height: 100%; cursor: pointer; }
+.wv-leg { display: flex; flex-wrap: wrap; gap: 1px 9px; line-height: 1.5; }
+.wv-leg span { cursor: default; white-space: nowrap; }
+.wv-leg span:hover { text-decoration: underline; }
+.wv-leg i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
+.wv-names { margin: 4px 0; color: #333; }
+.wv-warn { color: #b71c1c; margin: 3px 0; }
+.wv-src { margin-top: 4px; font-size: 11px; }

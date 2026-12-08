@@ -630,6 +630,7 @@
     updateButtons();
     persist();
     if (!(opts && opts.keepProfile)) computeProfile();
+    Planner.emit('changed', pts);
   }
   function updateButtons() {
     $('undo').disabled = !undoStack.length;
@@ -930,6 +931,7 @@
     items.push({ label: 'Copy as ' + dmsTxt, icon: '📋', action: function () { copyText(dmsTxt); } });
     items.push({ label: 'Imagery dates here', icon: '📅', action: function () { imageryDates(ll0); } });
     items.push({ label: 'Zoom in here', icon: '🔍', action: function () { map.setView(ll0, Math.min(map.getMaxZoom(), map.getZoom() + 2)); } });
+    Planner.menuItems.forEach(function (fn) { var more = fn(ll0); if (more && more.length) { items.push('sep'); items.push.apply(items, more); } });
     items.push('sep');
     items.push({ label: 'Open this spot in Google Maps', icon: '🌍', action: function () { window.open('https://www.google.com/maps/search/?api=1&query=' + lat.toFixed(6) + ',' + lng.toFixed(6), '_blank', 'noopener'); } });
     items.push({ label: 'Open this spot in OpenStreetMap', icon: '🗺️', action: function () { window.open('https://www.openstreetmap.org/?mlat=' + lat.toFixed(6) + '&mlon=' + lng.toFixed(6) + '#map=17/' + lat.toFixed(5) + '/' + lng.toFixed(5), '_blank', 'noopener'); } });
@@ -1149,7 +1151,13 @@
   }
 
   // ---- map clicks ----
-  var Planner = window.Planner = { map: map, toast: toast, parseCoord: parseCoord, layerControl: layerControl, clickHandler: null, dms: dms };
+  var Planner = window.Planner = { map: map, toast: toast, parseCoord: parseCoord, layerControl: layerControl, clickHandler: null, dms: dms,
+    // ---- extension points for the feature modules (search.js, osm.js, terrain.js, ...) ----
+    menuItems: [],        // functions (latlng) -> right-click menu items for an empty spot of the map
+    chartLayers: [],      // functions (ctx) -> SVG drawn on the elevation profile, under the selection
+    _ev: {},
+    on: function (name, fn) { (this._ev[name] = this._ev[name] || []).push(fn); },
+    emit: function (name, a) { (this._ev[name] || []).forEach(function (fn) { try { fn(a); } catch (err) { console.error(err); } }); } };
   map.on('click', function (e) {
     if (suppressClick) { suppressClick = false; return; }
     if (Planner.clickHandler) { Planner.clickHandler(e); return; }
@@ -1228,7 +1236,7 @@
   function computeProfile() {
     var token = ++profToken;
     clearSelection(true);
-    if (pts.length < 2) { prof = null; renderStats(); drawChart(); return; }
+    if (pts.length < 2) { prof = null; renderStats(); drawChart(); Planner.emit('profile', null); return; }
     var r = resample(pts);
     loadDem(r.p).then(function () {
       if (token !== profToken) return;
@@ -1238,6 +1246,7 @@
       r.e = r.e0.slice();
       r.source = 'SRTM 30 m';
       prof = r; renderStats(); drawChart();
+      Planner.emit('profile', prof);
       refineLidar(token, r);
     });
   }
@@ -1316,6 +1325,7 @@
       applyLidar(r, qs);
       r.progress = final ? '' : 'LiDAR ' + done + '/' + total + '…';
       renderStats(); drawChart();
+      if (final) Planner.emit('profile', prof);
     }
     if (!todo.length) { redraw(true); return; }
     redraw(false);
@@ -1999,6 +2009,9 @@
         s += '<path d="' + pw + '" fill="none" stroke="#1a237e" stroke-width="2"><title>Walked time (recorded)</title></path>';
       }
     }
+    if (prof && n) Planner.chartLayers.forEach(function (fn) {
+      try { s += fn({ X: X, ax: ax, top: m.t, h: h, left: m.l, width: w, n: n, prof: prof, mode: mode }) || ''; } catch (err) { console.error(err); }
+    });
     s += '<rect id="ch-sel" y="' + m.t + '" height="' + h + '" fill="#1565c0" fill-opacity="0.15" width="0"/>';
     s += '<line id="ch-x" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#1565c0" visibility="hidden"/>';
     s += '<circle id="ch-dot" r="4" fill="#1565c0" stroke="#fff" visibility="hidden"/>';
@@ -2897,4 +2910,21 @@
   Planner.elevation = { load: loadDem, at: elevSync };
   Planner.getTrack = function () { return pts.slice(); };
   Planner.stats = function () { return prof ? sectionStats(0, prof.d.length - 1) : null; };
+  // shared helpers and state for the feature modules
+  Planner.util = { dist: dist, resample: resample, fmtKm: fmtKm, fmtTime: fmtTime, escapeXml: escapeXml, ll: ll, copyText: copyText, $: $ };
+  Planner.saved = saved;
+  Planner.persist = persist;
+  Planner.profile = function () { return prof; };
+  Planner.points = function () { return pts; };
+  Planner.setPoints = function (p) { snapshot(); pts = p; changed(); };
+  Planner.routeTo = function (q) { if (!pts.length) { snapshot(); pts.push(q); changed(); } else routeTo(q); };
+  Planner.activeLine = activeLine;
+  Planner.allLines = function () { return lines; };
+  Planner.newLine = function (name, p, times) { var l = makeLine(name, p, times); lines.push(l); activate(l.id); scheduleLinesSave(); return l; };
+  Planner.saveLines = function () { scheduleLinesSave(); };
+  Planner.redraw = function () { drawChart(); };
+  Planner.walkTime = function (i0, i1) { return prof ? walkTime(i0, i1) + (i0 === 0 && i1 === prof.d.length - 1 ? longStops() : 0) : 0; };
+  Planner.timeCfg = function () { return timeCfg; };
+  Planner.showMenu = showMenu;
+  Planner.emit('ready');
 })();
