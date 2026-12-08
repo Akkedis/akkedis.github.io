@@ -1,0 +1,138 @@
+/* Weather forecast from Open-Meteo (free, no key): for any spot (right-click, points of interest) at its own height,
+   and along the line for the planned start: what you can expect at the start, the high point and the finish at the
+   hour you will be there. */
+(function () {
+  'use strict';
+  var P = window.Planner; if (!P) return;
+  var U = P.util, esc = U.escapeXml, map = P.map;
+
+  var WMO = { 0: ['☀', 'Clear'], 1: ['🌤', 'Mostly clear'], 2: ['⛅', 'Partly cloudy'], 3: ['☁', 'Overcast'], 45: ['🌫', 'Fog'], 48: ['🌫', 'Rime fog'],
+    51: ['🌦', 'Light drizzle'], 53: ['🌦', 'Drizzle'], 55: ['🌧', 'Heavy drizzle'], 56: ['🌧', 'Freezing drizzle'], 57: ['🌧', 'Freezing drizzle'],
+    61: ['🌦', 'Light rain'], 63: ['🌧', 'Rain'], 65: ['🌧', 'Heavy rain'], 66: ['🌧', 'Freezing rain'], 67: ['🌧', 'Freezing rain'],
+    71: ['🌨', 'Light snow'], 73: ['🌨', 'Snow'], 75: ['❄', 'Heavy snow'], 77: ['🌨', 'Snow grains'], 80: ['🌦', 'Showers'], 81: ['🌧', 'Showers'],
+    82: ['⛈', 'Violent showers'], 85: ['🌨', 'Snow showers'], 86: ['❄', 'Snow showers'], 95: ['⛈', 'Thunderstorm'], 96: ['⛈', 'Thunderstorm, hail'], 99: ['⛈', 'Thunderstorm, hail'] };
+  function wx(code) { return WMO[code] || ['?', 'Code ' + code]; }
+  function compass(deg) { return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((deg % 360) + 360) % 360 / 45) % 8]; }
+  function windArrow(deg) { return '<span class="wx-arrow" style="transform:rotate(' + Math.round(deg + 180) + 'deg)" title="from ' + compass(deg) + '">↑</span>'; }
+
+  var cache = {};
+  function forecast(lat, lng, ele) {
+    var key = lat.toFixed(3) + ',' + lng.toFixed(3) + ',' + (ele === null || ele === undefined ? '' : Math.round(ele));
+    if (cache[key] && Date.now() - cache[key].t < 30 * 60000) return cache[key].p;
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(4) + '&longitude=' + lng.toFixed(4) +
+      (ele === null || ele === undefined || isNaN(ele) ? '' : '&elevation=' + Math.round(ele)) +
+      '&timezone=auto&forecast_days=16&wind_speed_unit=kmh' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,' +
+      'wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max,sunrise,sunset' +
+      '&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,relative_humidity_2m';
+    var p = fetch(url).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+    cache[key] = { t: Date.now(), p: p };
+    p.catch(function () { delete cache[key]; });
+    return p;
+  }
+  /** Index of the forecast hour nearest to date d (forecast times are local to the place, ISO without zone + utc_offset_seconds). */
+  function hourIndex(js, d) {
+    var off = js.utc_offset_seconds * 1000, best = -1, bd = Infinity;
+    js.hourly.time.forEach(function (t, i) { var ms = Date.parse(t + 'Z') - off, dd = Math.abs(ms - d.getTime()); if (dd < bd) { bd = dd; best = i; } });
+    return bd <= 90 * 60000 ? best : -1;
+  }
+
+  // ---------------- the panel ----------------
+  var panel = document.createElement('div'); panel.id = 'wx-panel'; panel.hidden = true;
+  document.getElementById('main').appendChild(panel);
+  L.DomEvent.disableClickPropagation(panel); L.DomEvent.disableScrollPropagation(panel);
+  function open(html) { panel.innerHTML = '<button class="icon-btn wx-x" title="Close">✕</button>' + html; panel.hidden = false; panel.querySelector('.wx-x').onclick = function () { panel.hidden = true; }; }
+
+  /** Forecast for one spot: 16 days, click a day for its hours. */
+  function weatherAt(q, name, ele) {
+    var lat = q[0], lng = q[1];
+    var go = function (h) {
+      open('<div class="wx-head"><b>' + esc(name || 'Weather') + '</b><span class="hint">' + (isNaN(h) ? '' : ' at ' + Math.round(h) + ' m') + ' · loading…</span></div>');
+      forecast(lat, lng, h).then(function (js) { renderSpot(js, name, h); })
+        .catch(function (err) { open('<div class="wx-head"><b>' + esc(name || 'Weather') + '</b></div><p class="hint">No forecast (' + esc(err.message) + ').</p>'); });
+    };
+    if (ele !== null && ele !== undefined && !isNaN(ele)) go(ele);
+    else P.elevation.load([q]).then(function () { go(P.elevation.at(lat, lng)); });
+  }
+  function renderSpot(js, name, h) {
+    var d = js.daily, rows = '';
+    d.time.forEach(function (t, i) {
+      var w = wx(d.weather_code[i]), dt = new Date(t + 'T12:00:00');
+      rows += '<tr data-i="' + i + '"><td>' + dt.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + '</td>' +
+        '<td class="wx-ic" title="' + w[1] + '">' + w[0] + '</td><td><b>' + Math.round(d.temperature_2m_max[i]) + '°</b> / ' + Math.round(d.temperature_2m_min[i]) + '°</td>' +
+        '<td>' + (d.precipitation_sum[i] >= 0.1 ? d.precipitation_sum[i].toFixed(1) + ' mm' : '–') + (d.precipitation_probability_max[i] != null ? ' <span class="hint">' + d.precipitation_probability_max[i] + '%</span>' : '') + '</td>' +
+        '<td>' + windArrow(d.wind_direction_10m_dominant[i]) + Math.round(d.wind_speed_10m_max[i]) + '<span class="hint">/' + Math.round(d.wind_gusts_10m_max[i]) + '</span></td>' +
+        '<td>' + (d.uv_index_max[i] != null ? Math.round(d.uv_index_max[i]) : '') + '</td></tr><tr class="wx-hours" hidden><td colspan="6"></td></tr>';
+    });
+    open('<div class="wx-head"><b>' + esc(name || 'Weather') + '</b><span class="hint"> at ' + Math.round(isNaN(h) ? js.elevation : h) + ' m (temperatures for that height)</span></div>' +
+      '<table class="wx-tab"><thead><tr><th>Day</th><th></th><th>Max/min</th><th>Rain</th><th title="Wind, km/h: mean / gusts">Wind km/h</th><th title="UV index">UV</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="hint">Click a day for its hours. Forecast: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>; days 8-16 are rough.</p>');
+    panel.querySelectorAll('tr[data-i]').forEach(function (tr) {
+      tr.onclick = function () {
+        var nx = tr.nextSibling, i = +tr.dataset.i;
+        if (!nx.hidden) { nx.hidden = true; return; }
+        nx.firstChild.innerHTML = hoursHtml(js, i); nx.hidden = false;
+      };
+    });
+  }
+  function hoursHtml(js, dayIdx) {
+    var hz = js.hourly, out = '<div class="wx-hrs">';
+    for (var k = dayIdx * 24 + 5; k < dayIdx * 24 + 22 && k < hz.time.length; k += 2) {
+      var w = wx(hz.weather_code[k]);
+      out += '<div><span class="hint">' + hz.time[k].slice(11, 16) + '</span><span title="' + w[1] + '">' + w[0] + '</span><b>' + Math.round(hz.temperature_2m[k]) + '°</b>' +
+        '<span class="hint" title="Feels like">' + Math.round(hz.apparent_temperature[k]) + '°</span>' +
+        '<span>' + (hz.precipitation_probability[k] != null ? hz.precipitation_probability[k] + '%' : '') + '</span>' +
+        '<span>' + windArrow(hz.wind_direction_10m[k]) + Math.round(hz.wind_speed_10m[k]) + '<span class="hint">/' + Math.round(hz.wind_gusts_10m[k]) + '</span></span>' +
+        '<span class="hint" title="Cloud cover">☁' + hz.cloud_cover[k] + '%</span></div>';
+    }
+    return out + '</div>';
+  }
+
+  /** Along the line: start, high point and finish at the hour you will be there (planned start time). */
+  function weatherRoute() {
+    var prof = P.profile(), est = P.estimate();
+    if (!prof || !est) { P.toast('Draw or open a line first.', 3000); return; }
+    var st = P.startDate ? P.startDate() : new Date(), n = prof.p.length, hiI = 0;
+    for (var i = 0; i < n; i++) if (prof.e[i] > prof.e[hiI]) hiI = i;
+    var spots = [{ name: 'Start', i: 0 }, { name: 'High point', i: hiI }, { name: 'Finish', i: n - 1 }];
+    if (hiI === 0 || hiI === n - 1) spots.splice(1, 1);
+    var days = (st - Date.now()) / 864e5;
+    open('<div class="wx-head"><b>Weather along the line</b><span class="hint"> · loading…</span></div>');
+    if (days > 15.5) { open('<div class="wx-head"><b>Weather along the line</b></div><p class="hint">The start (' + st.toLocaleDateString() + ') is more than 16 days away: no forecast yet.</p>'); return; }
+    Promise.all(spots.map(function (s) { var q = prof.p[s.i]; return forecast(q[0], q[1], prof.e[s.i]); })).then(function (all) {
+      var rows = '', worst = { gust: 0, rain: 0, tmin: 99, tmax: -99 };
+      spots.forEach(function (s, k) {
+        var js = all[k], at = new Date(st.getTime() + est[s.i] * 3600000), hi = hourIndex(js, at), hz = js.hourly;
+        if (hi < 0) { rows += '<tr><td>' + s.name + '</td><td colspan="5" class="hint">outside the forecast</td></tr>'; return; }
+        var w = wx(hz.weather_code[hi]);
+        worst.gust = Math.max(worst.gust, hz.wind_gusts_10m[hi]); worst.rain = Math.max(worst.rain, hz.precipitation_probability[hi] || 0);
+        worst.tmin = Math.min(worst.tmin, hz.apparent_temperature[hi]); worst.tmax = Math.max(worst.tmax, hz.temperature_2m[hi]);
+        rows += '<tr><td><b>' + s.name + '</b><br><span class="hint">' + P.clockAt(est[s.i]) + ' · ' + Math.round(prof.e[s.i]) + ' m</span></td><td class="wx-ic" title="' + w[1] + '">' + w[0] + '</td>' +
+          '<td><b>' + Math.round(hz.temperature_2m[hi]) + '°</b><br><span class="hint">feels ' + Math.round(hz.apparent_temperature[hi]) + '°</span></td>' +
+          '<td>' + (hz.precipitation_probability[hi] != null ? hz.precipitation_probability[hi] + '%' : '') + (hz.precipitation[hi] >= 0.1 ? '<br>' + hz.precipitation[hi].toFixed(1) + ' mm' : '') + '</td>' +
+          '<td>' + windArrow(hz.wind_direction_10m[hi]) + Math.round(hz.wind_speed_10m[hi]) + '<br><span class="hint">gusts ' + Math.round(hz.wind_gusts_10m[hi]) + '</span></td>' +
+          '<td>☁' + hz.cloud_cover[hi] + '%</td></tr>';
+      });
+      var warn = [];
+      if (worst.gust >= 60) warn.push('strong gusts (' + Math.round(worst.gust) + ' km/h)');
+      if (worst.rain >= 60) warn.push('rain likely');
+      if (worst.tmin <= 3) warn.push('cold (feels ' + Math.round(worst.tmin) + '°)');
+      if (worst.tmax >= 32) warn.push('hot (' + Math.round(worst.tmax) + '°): carry extra water');
+      var d0 = all[0].daily, di = d0.time.indexOf(new Date(st.getTime() + all[0].utc_offset_seconds * 1000).toISOString().slice(0, 10));
+      open('<div class="wx-head"><b>Weather along the line</b><span class="hint"> · ' + st.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + ', start ' + P.clockAt(0) + '</span></div>' +
+        (warn.length ? '<div class="day-warn">⚠ ' + warn.join(' · ') + '</div>' : '') +
+        '<table class="wx-tab"><thead><tr><th>Where, when</th><th></th><th>Temp</th><th>Rain</th><th>Wind km/h</th><th>Cloud</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+        (di >= 0 ? '<p class="hint">That day at the start: ' + wx(d0.weather_code[di])[1].toLowerCase() + ', ' + Math.round(d0.temperature_2m_min[di]) + '–' + Math.round(d0.temperature_2m_max[di]) + '°, UV ' + Math.round(d0.uv_index_max[di] || 0) + '.</p>' : '') +
+        '<p class="hint">Temperatures for each spot\'s height. Change the start time to see another hour. <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>.</p>' +
+        '<div class="btns"><button id="wx-hi">Full forecast at the high point</button></div>');
+      U.$('wx-hi').onclick = function () { weatherAt(prof.p[hiI], 'High point', prof.e[hiI]); };
+    }).catch(function (err) { open('<div class="wx-head"><b>Weather along the line</b></div><p class="hint">No forecast (' + esc(err.message) + ').</p>'); });
+  }
+
+  P.weather = weatherAt;
+  P.weatherRoute = weatherRoute;
+  P.menuItems.push(function (ll) { return [{ label: 'Weather forecast here', icon: '☁', action: function () { weatherAt([ll.lat, ll.lng], ll.lat.toFixed(4) + ', ' + ll.lng.toFixed(4)); } }]; });
+  // a button next to the start time
+  var row = document.querySelector('#day .day-row');
+  if (row) { var b = document.createElement('button'); b.className = 'icon-btn'; b.textContent = '☁ weather'; b.title = 'Forecast at the start, the high point and the finish, at the hour you will be there'; b.onclick = weatherRoute; row.appendChild(b); }
+})();

@@ -4,6 +4,7 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
+  var Planner_foldedAtStart = [];
   var STORE = 'planner.v1';
   var saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { saved = {}; }
@@ -374,6 +375,7 @@
         saved.timeCfg = timeCfg; show();
         if (prof) { renderStats(); if (sel) showSelection(); }
         drawChart();        // walked-vs-estimate lines and the Speed vs slope model follow the new settings
+        Planner.emit('timecfg', timeCfg);
       });
       el.addEventListener('change', persist);
     });
@@ -384,15 +386,17 @@
   (function () {
     var KEY = 'planner.folded', folded = [];
     try { folded = JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { folded = []; }
-    document.querySelectorAll('#sidebar section[id]').forEach(function (sec) {
-      if (folded.indexOf(sec.id) >= 0) sec.classList.add('collapsed');
-      var h = sec.querySelector('h3');
-      h.addEventListener('click', function () {
-        sec.classList.toggle('collapsed');
-        folded = Array.prototype.filter.call(document.querySelectorAll('#sidebar section.collapsed'), function () { return true; }).map(function (x) { return x.id; });
-        try { localStorage.setItem(KEY, JSON.stringify(folded)); } catch (e) { /* ignore */ }
-      });
+    // one listener for every section, also ones the feature modules add later
+    document.querySelectorAll('#sidebar section[id]').forEach(function (sec) { if (folded.indexOf(sec.id) >= 0) sec.classList.add('collapsed'); });
+    $('sidebar').addEventListener('click', function (e) {
+      var h = e.target.closest && e.target.closest('#sidebar section[id] > h3');
+      if (!h) return;
+      h.parentNode.classList.toggle('collapsed');
+      folded = Array.prototype.map.call(document.querySelectorAll('#sidebar section.collapsed[id]'), function (x) { return x.id; });
+      try { localStorage.setItem(KEY, JSON.stringify(folded)); } catch (e2) { /* ignore */ }
     });
+    // sections added later start folded if they were folded last time
+    Planner_foldedAtStart = folded;
     var rs = $('route-settings');
     if (rs) { rs.open = localStorage.getItem('planner.rsOpen') === '1'; rs.addEventListener('toggle', function () { localStorage.setItem('planner.rsOpen', rs.open ? '1' : '0'); }); }
   })();
@@ -504,10 +508,13 @@
       if (v > hi + 40 || v < lo - 40) { nb.sort(function (a, b) { return a - b; }); e[i] = (nb[3] + nb[4]) / 2; }
     }
   }
-  function demTile(x, y) {
-    var key = x + '/' + y;
-    if (!tileCache[key]) {
-      var url = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + DEM_Z + '/' + x + '/' + y + '.png';
+  function demTile(x, y) { return demTileZ(DEM_Z, x, y); }
+  var demOtherZ = {};
+  /** Terrarium tile z/x/y as a promise; the promise gets .data (Float32Array 256x256 heights, or null) when loaded. */
+  function demTileZ(z, x, y) {
+    var cache = z === DEM_Z ? tileCache : demOtherZ, key = z === DEM_Z ? x + '/' + y : z + '/' + x + '/' + y;
+    if (!cache[key]) {
+      var url = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/' + z + '/' + x + '/' + y + '.png';
       var p = fetch(url).then(function (r) { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); }).then(function (buf) {
         return (typeof DecompressionStream === 'function' ? decodePng(buf) : Promise.reject(new Error('no DecompressionStream')))
           .catch(function () { return decodeViaCanvas(new Blob([buf], { type: 'image/png' })); });
@@ -517,9 +524,9 @@
         if (img.canvas) despike(e);
         p.data = e; return e;
       }).catch(function () { p.data = null; return null; });
-      tileCache[key] = p;
+      cache[key] = p;
     }
-    return tileCache[key];
+    return cache[key];
   }
   function demPixel(lat, lng) {
     var n = Math.pow(2, DEM_Z) * 256, s = Math.sin(lat * RAD);
@@ -2250,6 +2257,13 @@
     tip.textContent = fmtKm(prof.d[i]) + ' · ' + Math.round(prof.e[i]) + ' m · ' + (g >= 0 ? '+' : '') + Math.round(g) + '%' +
       (cg.tm ? ' · walked ' + fmtTime(cg.tm.walked[i]) + ' (' + new Date(cg.tm.t0 + cg.tm.walked[i] * 3600000).toTimeString().slice(0, 5) + ') · est. ' + fmtTime(cg.tm.est[i]) : '') +
       (cg.planEst ? ' · est. ' + fmtTime(cg.planEst[i]) : '') +
+      (function () {        // planned line: estimated time and clock time there, and sun or shade at that moment
+        if (cg.tm || !Planner.clockAt) return '';
+        var est = Planner.estimate(); if (!est || !isFinite(est[i])) return '';
+        var ss = Planner.sunState && Planner.sunState(), sc = ss && ss.prof === prof && ss.cats ? ss.cats[i] : '';
+        return (cg.planEst ? '' : ' · ~' + fmtTime(est[i])) + ' at ' + Planner.clockAt(est[i]) +
+          ({ sun: ' ☀', low: ' ☀ low', shade: ' ⛰ shade', dusk: ' twilight', night: ' 🌙 dark' }[sc] || '');
+      })() +
       (cg.mode === 'effort' ? ' · ' + (cg.ax[i] / 1000).toFixed(1) + ' effort km' : '') +
       (cg.timed || []).map(function (o) {
         // the overlay sample nearest to this point on the current axis (by location: within ~30 m)
@@ -3014,12 +3028,13 @@
   renderBaseAdjust();
 
   Planner.adjust = { ui: adjustUI, apply: applyAdjust, make: newAdjust };
-  Planner.elevation = { load: loadDem, at: elevSync };
+  Planner.elevation = { load: loadDem, at: elevSync, tile: demTileZ, Z: DEM_Z };
   Planner.getTrack = function () { return pts.slice(); };
   Planner.stats = function () { return prof ? sectionStats(0, prof.d.length - 1) : null; };
   // shared helpers and state for the feature modules
   Planner.util = { dist: dist, resample: resample, fmtKm: fmtKm, fmtTime: fmtTime, escapeXml: escapeXml, ll: ll, copyText: copyText, $: $ };
   Planner.saved = saved;
+  Planner.wasFolded = function (id) { return Planner_foldedAtStart.indexOf(id) >= 0; };
   Planner.persist = persist;
   Planner.profile = function () { return prof; };
   Planner.points = function () { return pts; };
@@ -3032,6 +3047,7 @@
   Planner.redraw = function () { drawChart(); };
   Planner.walkTime = function (i0, i1) { return prof ? walkTime(i0, i1) + (i0 === 0 && i1 === prof.d.length - 1 ? longStops() : 0) : 0; };
   Planner.timeCfg = function () { return timeCfg; };
+  Planner.estimate = function () { return prof && prof.d.length ? estimateCurve() : null; };   // hours from the start at each profile sample
   Planner.showMenu = showMenu;
   Planner.emit('ready');
 })();

@@ -279,3 +279,30 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 /* a selection on the profile gets its own row in the header, so its buttons are never cut off */
 #pp-sel:not(:empty) { order: 20; flex: 1 0 100%; overflow: visible; white-space: normal; font-size: 12px; }
 #pp-sel select { font-size: 12px; padding: 0 2px; }
+
+/* ---------- start time, daylight, sun & shade ---------- */
+.day { margin-top: 6px; font-size: 12px; }
+.day-row { display: flex; align-items: center; gap: 4px; }
+.day-row label { display: flex; align-items: center; gap: 4px; flex: 1; color: #555; }
+.day-row input { flex: 1; min-width: 0; font-size: 12px; padding: 1px 2px; }
+.day-row .icon-btn { font-size: 11px; padding: 1px 5px; }
+#day-info > div { margin: 2px 0; }
+.day-warn { color: #b71c1c; }
+.day-ok { color: #2e7d32; }
+.day-sun { display: flex; flex-wrap: wrap; gap: 1px 9px; }
+.day-sun i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
+
+/* ---------- weather ---------- */
+#wx-panel { position: absolute; top: 56px; right: 10px; width: 430px; max-width: calc(100% - 20px); max-height: calc(100% - 300px); min-height: 120px; overflow-y: auto; z-index: 900;
+  background: #fff; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.25); padding: 8px 10px; font-size: 12px; }
+#wx-panel .wx-x { position: absolute; top: 4px; right: 4px; }
+.wx-head { margin: 0 24px 6px 0; font-size: 13px; }
+.wx-tab { width: 100%; border-collapse: collapse; }
+.wx-tab th { text-align: left; font-weight: 600; color: #666; font-size: 11px; border-bottom: 1px solid #ddd; padding: 2px 3px; }
+.wx-tab td { padding: 3px; border-bottom: 1px solid #f0f0f0; vertical-align: top; }
+.wx-tab tr[data-i] { cursor: pointer; }
+.wx-tab tr[data-i]:hover { background: #f5f8ff; }
+.wx-ic { font-size: 16px; }
+.wx-arrow { display: inline-block; margin-right: 2px; color: #1565c0; font-weight: 700; }
+.wx-hrs { display: flex; overflow-x: auto; gap: 2px; padding: 2px 0; }
+.wx-hrs > div { display: flex; flex-direction: column; align-items: center; min-width: 46px; background: #f7f9fc; border-radius: 4px; padding: 3px 2px; gap: 1px; }

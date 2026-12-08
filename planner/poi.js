@@ -146,6 +146,7 @@
     '<label class="row" style="justify-content:flex-start"><input type="checkbox" id="poi-on"> Show on the map <span id="poi-status" class="hint" style="margin:0"></span></label>' +
     '<div id="poi-cats" class="poi-cats"></div>';
   var after = U.$('lines-section'); after.parentNode.insertBefore(sec, after.nextSibling);
+  if (P.wasFolded && P.wasFolded('sec-poi')) sec.classList.add('collapsed');
   function renderPanel() {
     U.$('poi-on').checked = saved.poi.on;
     var box = U.$('poi-cats'); box.innerHTML = '';

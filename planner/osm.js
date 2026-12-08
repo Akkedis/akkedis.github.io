@@ -201,7 +201,7 @@
     var off = lengths(prof, catsFor('way', state.ids)).off || 0;
     if (off > 100) html += '<div class="btns"><button id="ways-bundu" title="Mark the parts of the line that are not on any OSM path or road as bundu bashing in the time estimate">Mark ' + U.fmtKm(off) + ' off path as bundu bashing</button></div>';
     html += '<div class="hint wv-src">From OpenStreetMap (paths within ' + MATCH_D + ' m of the line). Hover a colour to see it on the map.</div>';
-    box.innerHTML = '<details class="fold" ' + (saved.waysOpen === false ? '' : 'open') + '><summary>Way types &amp; surfaces <span class="fold-sum">' +
+    box.innerHTML = '<details class="fold" ' + (saved.waysOpen ? 'open' : '') + '><summary>Way types &amp; surfaces <span class="fold-sum">' +
       (off > 100 ? U.fmtKm(off) + ' off path' : '') + '</span></summary>' + html + '</details>';
     var det = box.querySelector('details');
     det.addEventListener('toggle', function () { saved.waysOpen = det.open; P.persist(); });

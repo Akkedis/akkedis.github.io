@@ -1,0 +1,158 @@
+/* Sun, daylight and shade: start date/time, finish time against sunset, and where along the line you will be in sun or
+   in the shadow of the terrain at the time you get there (from the time estimate, the sun's position and the elevation
+   tiles). Sun position and times: a compact port of the SunCalc formulas (V. Agafonkin, BSD licence). */
+(function () {
+  'use strict';
+  var P = window.Planner; if (!P) return;
+  var U = P.util, esc = U.escapeXml, saved = P.saved, map = P.map;
+
+  // ---------------- sun position and times (SunCalc) ----------------
+  var rad = Math.PI / 180, dayMs = 864e5, J1970 = 2440588, J2000 = 2451545, e = rad * 23.4397, J0 = 0.0009;
+  function toDays(date) { return date.valueOf() / dayMs - 0.5 + J1970 - J2000; }
+  function fromJulian(j) { return new Date((j + 0.5 - J1970) * dayMs); }
+  function declination(l) { return Math.asin(Math.sin(e) * Math.sin(l)); }
+  function rightAscension(l) { return Math.atan2(Math.sin(l) * Math.cos(e), Math.cos(l)); }
+  function meanAnomaly(d) { return rad * (357.5291 + 0.98560028 * d); }
+  function eclipticLongitude(M) { var C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M)); return M + C + rad * 102.9372 + Math.PI; }
+  /** Sun position: { az: compass bearing in degrees (0 = north, 90 = east), alt: degrees above the horizon }. */
+  function position(date, lat, lng) {
+    var lw = rad * -lng, phi = rad * lat, d = toDays(date), M = meanAnomaly(d), L = eclipticLongitude(M);
+    var dec = declination(L), ra = rightAscension(L), H = rad * (280.16 + 360.9856235 * d) - lw - ra;
+    var az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(phi) - Math.tan(dec) * Math.cos(phi));
+    var alt = Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
+    return { az: (az / rad + 180) % 360, alt: alt / rad };
+  }
+  /** Sunrise, sunset, civil dawn and dusk, solar noon for the day of date (Date objects; invalid in polar day/night). */
+  function times(date, lat, lng) {
+    var lw = rad * -lng, phi = rad * lat, d = toDays(date), n = Math.round(d - J0 - lw / (2 * Math.PI));
+    var ds = J0 + lw / (2 * Math.PI) + n, M = meanAnomaly(ds), L = eclipticLongitude(M), dec = declination(L);
+    var Jnoon = J2000 + ds + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    function pair(h) {
+      var w = Math.acos((Math.sin(h * rad) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec)));
+      var a = J0 + (w + lw) / (2 * Math.PI) + n, Jset = J2000 + a + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+      return [fromJulian(Jnoon - (Jset - Jnoon)), fromJulian(Jset)];
+    }
+    var sr = pair(-0.833), cv = pair(-6);
+    return { noon: fromJulian(Jnoon), sunrise: sr[0], sunset: sr[1], dawn: cv[0], dusk: cv[1] };
+  }
+  P.sun = { position: position, times: times };
+
+  // ---------------- start date and time ----------------
+  function pad2(v) { return (v < 10 ? '0' : '') + v; }
+  function localInput(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + 'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  function defaultStart() { var d = new Date(); d.setDate(d.getDate() + 1); d.setHours(7, 0, 0, 0); return d; }
+  function startDate() {
+    var d = saved.startAt ? new Date(saved.startAt) : null;
+    return d && !isNaN(d) ? d : defaultStart();
+  }
+  function clock(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  P.startDate = startDate;
+
+  var box = document.createElement('div'); box.id = 'day'; box.className = 'day';
+  var statsEl = U.$('stats'); statsEl.parentNode.insertBefore(box, statsEl.nextSibling);
+  box.innerHTML = '<div class="day-row"><label title="When you start walking: gives the clock time along the line, the finish time against sunset, and sun or shade along the way">Start ' +
+    '<input id="start-at" type="datetime-local"></label><button id="start-now" class="icon-btn" title="Start now">now</button></div><div id="day-info"></div>';
+  var inp = U.$('start-at');
+  inp.value = localInput(startDate());
+  inp.addEventListener('change', function () { var d = new Date(inp.value); if (!isNaN(d)) { saved.startAt = d.toISOString(); P.persist(); update(); } });
+  U.$('start-now').onclick = function () { var d = new Date(); d.setSeconds(0, 0); inp.value = localInput(d); saved.startAt = d.toISOString(); P.persist(); update(); };
+
+  // ---------------- sun or shade along the line ----------------
+  var CAT = { sun: ['In sun', '#fbc02d'], low: ['Low sun (under 10°)', '#ffe082'], shade: ['Terrain shade', '#78909c'], dusk: ['Twilight', '#7e57c2'], night: ['Dark', '#263238'] };
+  var state = { prof: null, cats: null, key: '' };
+  var kmLat = 110540;
+  /** Is the sun hidden by terrain at q (height h0) for sun position s? Walks towards the sun over the elevation tiles. */
+  function shaded(q, h0, s) {
+    if (s.alt <= 0) return true;
+    var tanA = Math.tan(s.alt * rad), az = s.az * rad, kLng = Math.cos(q[0] * rad) * 111320;
+    var dy = Math.cos(az) / kmLat, dx = Math.sin(az) / kLng;
+    for (var dd = 25; dd < 9000; dd = dd * 1.06 + 15) {
+      var rayH = h0 + dd * tanA - dd * dd / 14700000;         // earth curvature with refraction (~ d^2 / 2R * 0.87)
+      if (rayH > 3500) break;
+      var t = P.elevation.at(q[0] + dy * dd, q[1] + dx * dd);
+      if (!isNaN(t) && t > rayH) return true;
+    }
+    return false;
+  }
+  function analyse() {
+    var prof = P.profile(), est = P.estimate();
+    if (!prof || !est || prof.p.length < 2) { state = { prof: null, cats: null, key: '' }; renderInfo(); P.redraw(); return; }
+    var t0 = startDate().getTime(), key = prof.d.length + ':' + prof.d[prof.d.length - 1] + ':' + t0 + ':' + est[est.length - 1];
+    if (state.prof === prof && state.key === key) { renderInfo(); return; }
+    // load the elevation tiles around the line (shadows can be cast from a few km away)
+    var s0 = 90, w0 = 180, n0 = -90, e0 = -180;
+    prof.p.forEach(function (q) { s0 = Math.min(s0, q[0]); n0 = Math.max(n0, q[0]); w0 = Math.min(w0, q[1]); e0 = Math.max(e0, q[1]); });
+    var padLat = 6000 / kmLat, padLng = 6000 / (Math.cos(s0 * rad) * 111320), grid = [];
+    for (var la = s0 - padLat; la <= n0 + padLat + 0.02; la += 0.02) for (var ln = w0 - padLng; ln <= e0 + padLng + 0.02; ln += 0.02) grid.push([la, ln]);
+    var token = state.token = {};
+    state.cats = null; state.prof = prof; renderInfo();
+    P.elevation.load(grid.length > 900 ? prof.p.filter(function (_, i) { return i % 20 === 0; }) : grid).then(function () {
+      if (state.token !== token || prof !== P.profile()) return;
+      var n = prof.p.length, cats = new Array(n), step = 5, last = null;
+      for (var i = 0; i < n; i++) {
+        if (i % step && i !== n - 1 && last) { cats[i] = last; continue; }
+        var t = new Date(t0 + est[i] * 3600000), q = prof.p[i], s = position(t, q[0], q[1]);
+        var c = s.alt < -6 ? 'night' : s.alt < -0.833 ? 'dusk' : shaded(q, prof.e[i] + 2, s) ? 'shade' : s.alt < 10 ? 'low' : 'sun';
+        cats[i] = last = c;
+      }
+      state.cats = cats; state.key = key;
+      renderInfo(); P.redraw();
+    });
+  }
+  function renderInfo() {
+    var el = U.$('day-info'), prof = P.profile(), est = P.estimate();
+    if (!prof || !est || prof.p.length < 2) { el.innerHTML = ''; return; }
+    var st = startDate(), q = prof.p[0], tt = times(st, q[0], q[1]), totalH = P.walkTime(0, prof.d.length - 1);
+    var fin = new Date(st.getTime() + totalH * 3600000), html = '';
+    var ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - fin) / 3600000 : 0;
+    html += '<div>Finish ~<b>' + clock(fin) + '</b>' + (fin.getDate() !== st.getDate() ? ' <span class="hint">(next day)</span>' : '') +
+      (ok ? ' · sunrise ' + clock(tt.sunrise) + ' · sunset <b>' + clock(tt.sunset) + '</b>' : '') + '</div>';
+    if (ok && st < tt.sunrise) html += '<div class="day-warn">Starts ' + U.fmtTime((tt.sunrise - st) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')</div>';
+    if (ok) html += spare >= 0 ? '<div class="day-ok">' + U.fmtTime(spare) + ' of daylight to spare</div>'
+      : '<div class="day-warn">Finishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')</div>';
+    if (state.cats && state.prof === prof) {
+      var hrs = {}, cats = state.cats;
+      for (var i = 1; i < cats.length; i++) hrs[cats[i]] = (hrs[cats[i]] || 0) + (est[i] - est[i - 1]);
+      html += '<div class="day-sun">' + Object.keys(CAT).filter(function (k) { return hrs[k] > 1 / 60; }).map(function (k) {
+        return '<span><i style="background:' + CAT[k][1] + '"></i>' + CAT[k][0] + ' <b>' + U.fmtTime(hrs[k]) + '</b></span>'; }).join('') + '</div>';
+    } else if (state.prof === prof) html += '<div class="hint">Working out sun and shade…</div>';
+    el.innerHTML = html;
+  }
+  var timer = null;
+  function update() { clearTimeout(timer); timer = setTimeout(analyse, 400); renderInfo(); }
+  P.on('profile', update);
+  P.on('timecfg', update);
+
+  // sun / shade band along the top of the profile, and the sunset spot
+  P.chartLayers.push(function (ctx) {
+    var s = '';
+    if (state.cats && state.prof === ctx.prof && ctx.mode !== 'location') {
+      var cats = state.cats, n = Math.min(cats.length, ctx.n), y = ctx.top;
+      for (var i = 1; i < n; i++) {
+        var j = i; while (j + 1 < n && cats[j + 1] === cats[i]) j++;
+        var x0 = ctx.X(ctx.ax[i - 1]), x1 = ctx.X(ctx.ax[j]);
+        if (isFinite(x0) && isFinite(x1)) s += '<rect x="' + x0.toFixed(1) + '" y="' + y + '" width="' + Math.max(0.5, x1 - x0).toFixed(1) + '" height="5" fill="' + CAT[cats[i]][1] + '"><title>' +
+          CAT[cats[i]][0] + ' · ' + U.fmtKm(ctx.prof.d[j] - ctx.prof.d[i - 1]) + '</title></rect>';
+        i = j;
+      }
+    }
+    // where along the line the sun sets (from the estimate)
+    var est = P.estimate(), prof = ctx.prof;
+    if (est && ctx.mode !== 'location') {
+      var st = startDate(), q = prof.p[0], tt = times(st, q[0], q[1]);
+      [['sunset', tt.sunset], ['sunrise', tt.sunrise]].forEach(function (pr) {
+        if (isNaN(pr[1])) return;
+        var hAt = (pr[1] - st) / 3600000;
+        if (hAt <= 0 || hAt >= est[est.length - 1]) return;
+        var k = 0; while (k < est.length - 1 && est[k] < hAt) k++;
+        var x = ctx.X(ctx.ax[k]);
+        if (!isFinite(x)) return;
+        s += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + ctx.top + '" y2="' + (ctx.top + ctx.h) + '" stroke="#e65100" stroke-dasharray="4 3"/>' +
+          '<text x="' + (x + 3).toFixed(1) + '" y="' + (ctx.top + 16) + '" font-size="11" fill="#e65100">' + (pr[0] === 'sunset' ? '🌇 sunset ' : '🌅 sunrise ') + clock(pr[1]) + '</text>';
+      });
+    }
+    return s;
+  });
+  P.sunState = function () { return state; };
+  P.clockAt = function (h) { return clock(new Date(startDate().getTime() + h * 3600000)); };
+})();
