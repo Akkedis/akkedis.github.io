@@ -122,6 +122,8 @@
     'Open Street Map': L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: OSM_ATTR, maxZoom: 22, maxNativeZoom: 19 }),
     'OpenTopoMap (contours)': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
       attribution: OSM_ATTR + ', SRTM | Style &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)', maxZoom: 22, maxNativeZoom: 17 }),
+    'Esri World Topo (fast)': L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+      attribution: 'Tiles &copy; Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community', maxZoom: 22, maxNativeZoom: 19 }),
     'CD:NGI 50k Topo': L.tileLayer('https://htonl.dev.openstreetmap.org/ngi-tiles/tiles/50k/{z}/{x}/{-y}.png', { attribution: NGI_ATTR, minZoom: 4, maxZoom: 22, maxNativeZoom: 15 }),
     'CD:NGI 250k Topo': L.tileLayer('https://htonl.dev.openstreetmap.org/ngi-tiles/tiles/250k/{z}/{x}/{-y}.png', { attribution: NGI_ATTR, minZoom: 4, maxZoom: 22, maxNativeZoom: 12 }),
     'City of Cape Town aerial': coct,
