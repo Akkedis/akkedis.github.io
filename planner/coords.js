@@ -111,5 +111,28 @@
     var u = toUTM(lat, lng);
     return u.zone + u.band + ' ' + Math.round(u.E) + ' ' + Math.round(u.N);
   }
-  window.Coords = { toUTM: toUTM, fromUTM: fromUTM, toMGRS: toMGRS, fromMGRS: fromMGRS, parse: parse, parseGrid: parseGrid, fmtUTM: fmtUTM };
+  /** South African Lo grid (Hartebeesthoek94, Gauss conform): central meridian the nearest odd degree, scale 1, no false origin;
+      Y positive westwards, X positive southwards (as printed on NGI maps). */
+  function toLo(lat, lng, lo) {
+    lo = lo || 2 * Math.round((lng - 1) / 2) + 1;
+    var phi = rad(lat), lam = rad(lng), lon0 = rad(lo);
+    var N = a / Math.sqrt(1 - e2 * Math.sin(phi) * Math.sin(phi)), T = Math.tan(phi) * Math.tan(phi), C = ep2 * Math.cos(phi) * Math.cos(phi), A = Math.cos(phi) * (lam - lon0);
+    var M = a * ((1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 * e2 * e2 / 256) * phi - (3 * e2 / 8 + 3 * e2 * e2 / 32 + 45 * e2 * e2 * e2 / 1024) * Math.sin(2 * phi) +
+      (15 * e2 * e2 / 256 + 45 * e2 * e2 * e2 / 1024) * Math.sin(4 * phi) - (35 * e2 * e2 * e2 / 3072) * Math.sin(6 * phi));
+    var E = N * (A + (1 - T + C) * A * A * A / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * Math.pow(A, 5) / 120);
+    var Nn = M + N * Math.tan(phi) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * Math.pow(A, 4) / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Math.pow(A, 6) / 720);
+    return { lo: lo, Y: -E, X: -Nn };
+  }
+  function fmtLo(lat, lng) { var l = toLo(lat, lng); return 'Lo' + l.lo + ' Y ' + Math.round(l.Y) + ' X ' + Math.round(l.X); }
+  window.Coords = { toUTM: toUTM, fromUTM: fromUTM, toMGRS: toMGRS, fromMGRS: fromMGRS, parse: parse, parseGrid: parseGrid, fmtUTM: fmtUTM, toLo: toLo, fmtLo: fmtLo };
+
+  // right-click menu: copy in other formats
+  if (window.Planner && Planner.menuItems) Planner.menuItems.push(function (ll) {
+    var lat = ll.lat, lng = ll.lng, u = fmtUTM(lat, lng), g = toMGRS(lat, lng), items = [
+      { label: 'Copy UTM ' + u, icon: '📋', action: function () { Planner.util.copyText(u); } },
+      { label: 'Copy MGRS ' + g, icon: '📋', action: function () { Planner.util.copyText(g); } }];
+    if (lat < -21 && lat > -35.5 && lng > 15 && lng < 33.5) { var lo = fmtLo(lat, lng); items.push({ label: 'Copy ' + lo + ' (SA Lo grid)', icon: '📋', action: function () { Planner.util.copyText(lo); } }); }
+    if (window.WMM) { var dec = WMM.declination(lat, lng, 0, WMM.year()); items.push({ label: 'Magnetic declination ' + Math.abs(dec).toFixed(1) + '° ' + (dec < 0 ? 'W' : 'E') + ' (copy)', icon: '🧭', action: function () { Planner.util.copyText(dec.toFixed(1) + '°'); } }); }
+    return items;
+  });
 })();

@@ -1008,7 +1008,14 @@
     var last = all.length > 1 ? all[all.length - 2].distanceTo(all[all.length - 1]) : 0;
     var html = '<b>' + fmtKm(total) + '</b>';
     if (all.length > 2) html += ' &middot; last leg ' + fmtKm(last) + ' &middot; straight line ' + fmtKm(all[0].distanceTo(all[all.length - 1]));
-    if (all.length > 1) html += ' &middot; bearing ' + Math.round(bearing(all[all.length - 2], all[all.length - 1])) + '°';
+    if (all.length > 1) {
+      var brg = bearing(all[all.length - 2], all[all.length - 1]), lastP = all[all.length - 1];
+      html += ' &middot; bearing ' + Math.round(brg) + '° true';
+      if (window.WMM) {   // magnetic bearing for a compass (World Magnetic Model 2025)
+        var dec = WMM.declination(lastP.lat, lastP.lng, 0, WMM.year());
+        html += ' <span title="Magnetic declination here ' + Math.abs(dec).toFixed(1) + '° ' + (dec < 0 ? 'west' : 'east') + ' (WMM2025). Use this on a compass.">/ ' + Math.round(((brg - dec) % 360 + 360) % 360) + '° magnetic</span>';
+      }
+    }
     var e0 = elevSync(all[0].lat, all[0].lng), e1 = elevSync(all[all.length - 1].lat, all[all.length - 1].lng);
     if (all.length > 1 && !isNaN(e0) && !isNaN(e1)) html += ' &middot; height ' + (e1 >= e0 ? '+' : '') + Math.round(e1 - e0) + ' m';
     html += ' <span id="measure-climb"></span>';

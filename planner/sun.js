@@ -49,15 +49,16 @@
   P.startDate = startDate;
 
   // ---------------- the schedule: clock time at each point, day by day ----------------
-  // Waypoints marked "end of day" (camps, huts) split the line into days; each day starts at the start time on the next date.
+  // Waypoints marked "end of day" (camps, huts) split the line into days; the next day starts on the next date at that waypoint's
+  // "next day starts" time (by default the same clock time as day 1).
   // Long stops (lunch) count once a day, halfway through that day's walking.
   var schedCache = null;
   function schedule() {
     var prof = P.profile(), est = P.estimate(); if (!prof || !est || est.length < 2) return null;
-    var n = est.length, st = startDate(), ls = (P.timeCfg().stops || 0) / 60, cuts = [];
-    if (P.waypoints) P.waypoints.placed().forEach(function (p) { if (p.w.sleep && p.i > 0 && p.i < n - 1 && cuts.indexOf(p.i) < 0) cuts.push(p.i); });
+    var n = est.length, st = startDate(), ls = (P.timeCfg().stops || 0) / 60, cuts = [], cutW = {};
+    if (P.waypoints) P.waypoints.placed().forEach(function (p) { if (p.w.sleep && p.i > 0 && p.i < n - 1 && cuts.indexOf(p.i) < 0) { cuts.push(p.i); cutW[p.i] = p.w; } });
     cuts.sort(function (a, b) { return a - b; });
-    var key = st.getTime() + ':' + est[n - 1] + ':' + ls + ':' + cuts.join(',');
+    var key = st.getTime() + ':' + est[n - 1] + ':' + ls + ':' + cuts.map(function (i) { return i + '@' + (cutW[i].start || ''); }).join(',');
     if (schedCache && schedCache.prof === prof && schedCache.key === key) return schedCache.v;
     // walking time without the long stop that the estimate puts halfway through the whole line
     var base = est;
@@ -65,10 +66,11 @@
     var bounds = [0].concat(cuts, [n - 1]), t = new Float64Array(n), day = new Int16Array(n), days = [];
     for (var d = 0; d < bounds.length - 1; d++) {
       var i0 = bounds[d], i1 = bounds[d + 1]; if (i1 <= i0) continue;
-      var t0 = st.getTime() + days.length * 864e5, dur = base[i1] - base[i0];
+      var t0 = st.getTime() + days.length * 864e5, dur = base[i1] - base[i0], wStart = d > 0 ? cutW[i0] : null;
+      if (wStart && /^\d{1,2}:\d{2}$/.test(wStart.start || '')) { var dd0 = new Date(t0), hm = wStart.start.split(':'); dd0.setHours(+hm[0], +hm[1], 0, 0); t0 = dd0.getTime(); }
       for (var i = i0; i <= i1; i++) { var h = base[i] - base[i0]; if (ls && h > dur / 2) h += ls; t[i] = t0 + h * 3600000; day[i] = days.length; }
       var q = prof.p[i0];
-      days.push({ i0: i0, i1: i1, start: new Date(t0), finish: new Date(t0 + (dur + ls) * 3600000), sun: times(new Date(t0), q[0], q[1]) });
+      days.push({ i0: i0, i1: i1, start: new Date(t0), finish: new Date(t0 + (dur + ls) * 3600000), sun: times(new Date(t0), q[0], q[1]), camp: wStart });
     }
     var v = { t: t, day: day, days: days };
     schedCache = { prof: prof, key: key, v: v };
@@ -193,13 +195,13 @@
       var tt = dy.sun, ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - dy.finish) / 3600000 : 0;
       if (ok && spare < 0) late = true;
       html += '<div class="' + (multi ? 'day-line' : '') + '">' + (multi ? '<b>Day ' + (k + 1) + '</b> <span class="hint">' + dy.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + '</span> ' +
-        clock(dy.start) + ' → ' : 'Finish ') + '~<b>' + clock(dy.finish) + '</b>' + (dy.finish.getDate() !== dy.start.getDate() ? ' <span class="hint">(next day)</span>' : '') +
+        (k ? '<input type="time" class="day-start" data-k="' + k + '" value="' + clock(dy.start) + '" title="When you start walking on day ' + (k + 1) + '">' : clock(dy.start)) + ' → ' : 'Finish ') + '~<b>' + clock(dy.finish) + '</b>' + (dy.finish.getDate() !== dy.start.getDate() ? ' <span class="hint">(next day)</span>' : '') +
         (ok ? (multi ? ' · sunset ' + clock(tt.sunset) : ' · sunrise ' + clock(tt.sunrise) + ' · sunset <b>' + clock(tt.sunset) + '</b>') : '') + '</div>';
       if (ok && dy.start < tt.sunrise) html += '<div class="day-warn">' + (multi ? 'Day ' + (k + 1) + ' starts ' : 'Starts ') + U.fmtTime((tt.sunrise - dy.start) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')</div>';
       if (ok) html += spare >= 0 ? '<div class="day-ok">' + (multi ? '&nbsp; ' : '') + U.fmtTime(spare) + ' of daylight to spare</div>'
         : '<div class="day-warn">' + (multi ? '&nbsp; ' : '') + 'Finishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')</div>';
     });
-    if (multi) html += '<div class="hint">Days split at waypoints marked “end of day”; each day starts at ' + clock(st) + '.</div>';
+    if (multi) html += '<div class="hint">Days split at waypoints marked “end of day”. Set each day’s start time above.</div>';
     var sunHtml = '', sunSum = '';
     if (state.cats && state.prof === prof) {
       var hrs = {}, cats = state.cats;
@@ -211,6 +213,13 @@
       sunSum = U.fmtTime(sunH) + ' sun' + (shadeH > 1 / 60 ? ' · ' + U.fmtTime(shadeH) + ' shade' : '');
     } else if (state.prof === prof) sunHtml = '<div class="hint">Working out sun and shade…</div>';
     el.innerHTML = html; sunEl.innerHTML = sunHtml;
+    el.querySelectorAll('input.day-start').forEach(function (inp) {
+      inp.onchange = function () {
+        var dy = sc.days[+inp.dataset.k]; if (!dy || !dy.camp || !/^\d{1,2}:\d{2}$/.test(inp.value)) return;
+        dy.camp.start = inp.value; P.saveLines(); P.emit('waypoints');
+      };
+      inp.addEventListener('keydown', function (e) { e.stopPropagation(); });
+    });
     U.$('sun-sum').textContent = sunSum;
     U.$('day-sum').textContent = (multi ? sc.days.length + ' days · ' : 'start ' + clock(st) + ' · ') + 'finish ' + (multi ? 'day ' + sc.days.length + ' ' : '') + clock(fin) + (late ? ' · after dark!' : '');
   }

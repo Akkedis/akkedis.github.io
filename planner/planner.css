@@ -345,3 +345,10 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
   font: 700 10px system-ui, sans-serif; color: #222; box-shadow: 0 1px 2px rgba(0,0,0,.3); }
 .dir-arrow span { display: block; font-size: 10px; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000; line-height: 12px; text-align: center; }
 .day-line { margin-top: 3px !important; }
+
+/* ---------- viewshed ---------- */
+.vs-eye { font-size: 18px; text-align: center; line-height: 24px; background: #fff; border-radius: 50%; border: 2px solid #e65100; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.vs-list { max-height: 160px; overflow-y: auto; margin-top: 2px; }
+.vs-list div { cursor: pointer; padding: 1px 0; }
+.vs-list div:hover { background: #fff3e0; }
+.day-start { font-size: 11px; padding: 0 2px; width: 72px; }

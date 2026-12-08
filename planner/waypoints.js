@@ -75,20 +75,24 @@
     return '<div class="wpt-ed"><input class="we-name" type="text" placeholder="Name" value="' + esc(w.name || '') + '">' +
       '<div class="row"><select class="we-type">' + Object.keys(TYPES).map(function (k) { return '<option value="' + k + '"' + (w.type === k ? ' selected' : '') + '>' + TYPES[k][0] + ' ' + TYPES[k][1] + '</option>'; }).join('') + '</select>' +
       '<label title="Split the line into days here (overnight stop)"><input type="checkbox" class="we-sleep"' + (w.sleep ? ' checked' : '') + '> end of day</label></div>' +
+      '<div class="row we-start-row"' + (w.sleep ? '' : ' hidden') + '><label title="When you start walking the next morning">Next day starts <input type="time" class="we-start" value="' + esc(w.start || (P.startDate ? (function (d) { return (d.getHours() < 10 ? '0' : '') + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes(); })(P.startDate()) : '07:00')) + '"></label></div>' +
       '<textarea class="we-note" rows="2" placeholder="Notes">' + esc(w.note || '') + '</textarea>' +
       '<div class="hint we-info"></div>' +
       '<div class="btns">' + (P.weather ? '<button data-a="wx">☁ Weather</button>' : '') + '<button data-a="route">🧭 Route here</button><button data-a="del">✕ Delete</button></div></div>';
   }
   function wireEditor(pop, w, m) {
     var el = pop.getElement(); if (!el) return;
-    var nm = el.querySelector('.we-name'), ty = el.querySelector('.we-type'), sl = el.querySelector('.we-sleep'), nt = el.querySelector('.we-note');
+    var nm = el.querySelector('.we-name'), ty = el.querySelector('.we-type'), sl = el.querySelector('.we-sleep'), nt = el.querySelector('.we-note'), ws = el.querySelector('.we-start');
     var t = null, commit = function (redraw) {
       w.name = nm.value.trim(); w.type = ty.value; w.sleep = sl.checked; w.note = nt.value;
+      if (ws && ws.dataset.touched && /^\d{1,2}:\d{2}$/.test(ws.value)) w.start = ws.value;
+      el.querySelector('.we-start-row').hidden = !sl.checked;
       clearTimeout(t); t = setTimeout(function () { save(); renderPanel(); P.redraw(); if (redraw) m.setIcon(icon(w, true)); }, 300);
     };
     nm.oninput = function () { commit(true); }; nt.oninput = function () { commit(false); };
     ty.onchange = function () { if (ty.value === 'camp' || ty.value === 'hut') sl.checked = true; commit(true); };
     sl.onchange = function () { commit(true); };
+    if (ws) ws.onchange = function () { ws.dataset.touched = '1'; commit(false); };
     nm.addEventListener('keydown', function (e) { e.stopPropagation(); if (e.key === 'Enter') map.closePopup(); });
     nt.addEventListener('keydown', function (e) { e.stopPropagation(); });
     var pl = placed().filter(function (p) { return p.w === w; })[0], prof = P.profile(), info = el.querySelector('.we-info');
