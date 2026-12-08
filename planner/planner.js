@@ -602,14 +602,16 @@
 
   var casing = L.polyline([], { color: '#fff', weight: 7, opacity: 0.8, interactive: false }).addTo(map);
   var line = L.polyline([], { color: '#c2185b', weight: 4, opacity: 0.95 }).addTo(map);
+  // terrain marks are drawn in a pane under the lines: grey ticks sticking out on both sides, the line keeps its colour
+  map.createPane('terrainPane'); map.getPane('terrainPane').style.zIndex = 395; map.getPane('terrainPane').style.pointerEvents = 'none';
   var terrainLayer = L.layerGroup().addTo(map);
-  /** Rough / bundu-bashing stretches of the line being edited: a dotted band along the line. */
+  /** Rough / bundu-bashing stretches of the line being edited: tick marks across the line (dense = bundu, sparse = rough). */
   function renderTerrain() {
     terrainLayer.clearLayers();
     if (typeof activeHidden === 'function' && activeHidden()) return;
     var run = null, flush = function () {
-      if (run && run.p.length > 1) L.polyline(run.p, { color: run.k === 'b' ? '#1b5e20' : '#6d4c41', weight: 9, opacity: 0.85, dashArray: '1 8', lineCap: 'round', interactive: false })
-        .addTo(terrainLayer);
+      if (run && run.p.length > 1) L.polyline(run.p, { pane: 'terrainPane', color: '#333', weight: run.k === 'b' ? 17 : 15, opacity: 0.75,
+        dashArray: run.k === 'b' ? '2 4' : '2 11', lineCap: 'butt', interactive: false }).addTo(terrainLayer);
       run = null;
     };
     for (var i = 0; i < pts.length - 1; i++) {
@@ -1879,6 +1881,24 @@
     svg.addEventListener('click', function (e) { var c = e.target.closest && e.target.closest('circle.spd'); if (c) speedHighlight(+c.dataset.s, +c.dataset.k, true); });
   }
 
+  var chartZoom = null, zoomRaf = 0;     // { f0, f1 }: the part of the line shown on the profile (fractions)
+  function setChartZoom(f0, f1, keepWidth) {
+    var wd = f1 - f0;
+    if (f0 < 0) { f0 = 0; f1 = keepWidth ? wd : f1; }
+    if (f1 > 1) { f1 = 1; f0 = keepWidth ? 1 - wd : f0; }
+    f0 = Math.max(0, f0);
+    chartZoom = f1 - f0 >= 0.999 ? null : { f0: f0, f1: f1 };
+    if (!zoomRaf) zoomRaf = requestAnimationFrame(function () { zoomRaf = 0; drawChart(); updateZoomButtons(); });
+  }
+  function updateZoomButtons() {
+    var b = $('pp-zoom-reset'); if (b) b.hidden = !chartZoom;
+  }
+  if ($('pp-zoom-reset')) $('pp-zoom-reset').onclick = function () { setChartZoom(0, 1); };
+  function zoomToSelection() {
+    if (!sel || !cg || !cg.total) return;
+    var a = cg.ax[sel.a] / cg.total, b = cg.ax[sel.b] / cg.total, pad = (b - a) * 0.08;
+    setChartZoom(a - pad, b + pad);
+  }
   function drawChart() {
     var W = chartEl.clientWidth, H = chartEl.clientHeight;
     var view = saved.ppView || 'profile';
@@ -1917,7 +1937,10 @@
     $('pp-cmp-wrap').hidden = !(extra.length || tm);
     var timeOpt = $('pp-cmp').querySelector('option[value=time]'); if (timeOpt) timeOpt.disabled = !(tm || timed.length);
     var lo = Infinity, hi = -Infinity;
-    for (var i = 0; i < n; i++) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
+    // zoomed in: the part shown, as fractions of the whole width (heights scale to that part)
+    var zf0 = chartZoom ? chartZoom.f0 : 0, zf1 = chartZoom ? chartZoom.f1 : 1;
+    var inView = function (x, tot) { return !chartZoom || (x >= zf0 * tot && x <= zf1 * tot); };
+    var totalPre = n ? ax[n - 1] : 0;
     extra.forEach(function (o) {
       o.x = mode === 'effort' ? effortArray(o.src) : mode === 'location' ? locationArray(o) : mode === 'time' ? (o.walked || o.d.map(function () { return NaN; })) : o.d;
       // walked time: by location, counted from where the track joins this line (either direction)
@@ -1929,23 +1952,31 @@
         o.tw = o.walked.map(function (t, k) { return isFinite(o.x[k]) ? Math.abs(t - tRef) : NaN; });
       }
       if (mode !== 'location' && isFinite(o.x[o.x.length - 1])) total = Math.max(total, o.x[o.x.length - 1]);
-      for (var q = 0; q < o.e.length; q++) if (mode !== 'location' || isFinite(o.x[q])) { if (o.e[q] < lo) lo = o.e[q]; if (o.e[q] > hi) hi = o.e[q]; }
+    });
+    total = total || 1;
+    for (var i = 0; i < n; i++) if (inView(ax[i], total)) { if (e[i] < lo) lo = e[i]; if (e[i] > hi) hi = e[i]; }
+    extra.forEach(function (o) {
+      for (var q = 0; q < o.e.length; q++) if ((mode !== 'location' || isFinite(o.x[q])) && inView(o.x[q], total)) { if (o.e[q] < lo) lo = o.e[q]; if (o.e[q] > hi) hi = o.e[q]; }
     });
     if (!isFinite(lo)) { lo = 0; hi = 100; }
     total = total || 1;
     var pad = Math.max(10, (hi - lo) * 0.08); lo = Math.floor((lo - pad) / 10) * 10; hi = Math.ceil((hi + pad) / 10) * 10;
-    var X = function (v) { return m.l + v / total * w; }, Y = function (v) { return m.t + h - (v - lo) / (hi - lo) * h; };
-    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '">';
+    var v0 = zf0 * total, v1 = zf1 * total, span = v1 - v0;
+    var X = function (v) { return m.l + (v - v0) / span * w; }, Y = function (v) { return m.t + h - (v - lo) / (hi - lo) * h; };
+    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '">' +
+      '<defs><clipPath id="plot-clip"><rect x="' + m.l + '" y="' + (m.t - 6) + '" width="' + w + '" height="' + (h + 6) + '"/></clipPath></defs>';
     // grid
     var ys = niceStep(hi - lo, Math.max(2, Math.floor(h / 35)));
     for (var yv = Math.ceil(lo / ys) * ys; yv <= hi; yv += ys)
       s += '<line x1="' + m.l + '" x2="' + (m.l + w) + '" y1="' + Y(yv) + '" y2="' + Y(yv) + '" stroke="#eee"/><text x="' + (m.l - 4) + '" y="' + (Y(yv) + 4) + '" font-size="11" text-anchor="end" fill="#666">' + yv + '</text>';
-    var xs = mode === 'time' ? [0.25, 0.5, 1, 2, 3, 4, 6, 12].filter(function (st) { return total / st <= Math.max(2, Math.floor(w / 70)); })[0] || 12 : niceStep(total, Math.max(2, Math.floor(w / 80)));
-    for (var xv = 0; xv <= total + 1e-6; xv += xs)
-      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (mode === 'time' ? fmtTime(xv) : mode === 'effort' ? +(xv / 1000).toFixed(1) + ' ekm' : total < 2000 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
+    var xs = mode === 'time' ? [1 / 60, 1 / 12, 0.25, 0.5, 1, 2, 3, 4, 6, 12].filter(function (st) { return span / st <= Math.max(2, Math.floor(w / 70)); })[0] || 12 : niceStep(span, Math.max(2, Math.floor(w / 80)));
+    for (var xv = Math.ceil(v0 / xs - 1e-9) * xs; xv <= v1 + 1e-6; xv += xs)
+      s += '<line x1="' + X(xv) + '" x2="' + X(xv) + '" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#eee"/><text x="' + X(xv) + '" y="' + (H - 5) + '" font-size="11" text-anchor="middle" fill="#666">' + (mode === 'time' ? fmtTime(xv) : mode === 'effort' ? +(xv / 1000).toFixed(span < 3000 ? 2 : 1) + ' ekm' : total < 2000 || span < 1500 ? Math.round(xv) + ' m' : +(xv / 1000).toFixed(2) + ' km') + '</text>';
+    s += '<g clip-path="url(#plot-clip)">';
     // gradient-coloured fill, in ~50 m (at least 1 px) bins
-    var bin = Math.max(5, Math.ceil(total / w / STEP));
+    var bin = Math.max(chartZoom ? 1 : 5, Math.ceil(span / w / STEP));
     for (var a = 0; a < n - 1; a += bin) {
+      if (chartZoom && (ax[Math.min(n - 1, a + bin)] < v0 || ax[a] > v1)) continue;
       var b2 = Math.min(n - 1, a + bin), g = (e[b2] - e[a]) / ((d[b2] - d[a]) || 1) * 100, poly = '';
       for (var k = a; k <= b2; k++) poly += X(ax[k]).toFixed(1) + ',' + Y(e[k]).toFixed(1) + ' ';
       poly += X(ax[b2]).toFixed(1) + ',' + (m.t + h) + ' ' + X(ax[a]).toFixed(1) + ',' + (m.t + h);
@@ -1971,9 +2002,17 @@
       if (planEst) tMax = Math.max(tMax, planEst[n - 1]);
       timed.forEach(function (o) { o.tw.forEach(function (t) { if (isFinite(t) && t > tMax) tMax = t; }); });
       tMax = tMax * 1.04 || 1;
-      var TY = function (v) { return m.t + h - v / tMax * h; };
-      var ts = niceStep(tMax, Math.max(2, Math.floor(h / 35)));
-      for (var tv = 0; tv <= tMax; tv += ts)
+      var tMin = 0;
+      if (chartZoom) {          // zoomed in: the time scale covers the part shown
+        var tLo = Infinity, tHi = -Infinity, look = function (arr, xs) { if (!arr) return; for (var q = 0; q < arr.length; q++) if (isFinite(arr[q]) && inView(xs[q], total)) { tLo = Math.min(tLo, arr[q]); tHi = Math.max(tHi, arr[q]); } };
+        if (tm) { look(tm.walked, ax); look(tm.est, ax); }
+        if (planEst) look(planEst, ax);
+        timed.forEach(function (o) { look(o.tw, o.x); });
+        if (isFinite(tLo) && tHi > tLo) { var tp = (tHi - tLo) * 0.06; tMin = Math.max(0, tLo - tp); tMax = tHi + tp; }
+      }
+      var TY = function (v) { return m.t + h - (v - tMin) / (tMax - tMin) * h; };
+      var ts = [1 / 60, 1 / 12, 0.25, 0.5, 1, 2, 3, 6].filter(function (st) { return (tMax - tMin) / st <= Math.max(2, Math.floor(h / 30)); })[0] || niceStep(tMax - tMin, Math.max(2, Math.floor(h / 35)));
+      for (var tv = Math.ceil(tMin / ts - 1e-9) * ts; tv <= tMax; tv += ts)
         s += '<text x="' + (m.l + w + 4) + '" y="' + (TY(tv) + 4) + '" font-size="11" fill="#1a237e">' + fmtTime(tv) + '</text>';
       // overlay tracks' walked time: dotted, in their own colour
       timed.forEach(function (o) {
@@ -1988,12 +2027,15 @@
       }
     }
     if (prof && prof.k && prof.k.length === n) {
+      // hatching: dense for bundu bashing, sparse for rough
+      s += '<defs><pattern id="hatch-b" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="#333" stroke-width="1.3" stroke-opacity="0.35"/></pattern>' +
+        '<pattern id="hatch-r" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="12" stroke="#333" stroke-width="1.2" stroke-opacity="0.3"/></pattern></defs>';
       for (var ti = 1; ti < n; ti++) {
         var tk = prof.k[ti]; if (!tk) continue;
         var tj = ti; while (tj + 1 < n && prof.k[tj + 1] === tk) tj++;
         var tx0 = X(ax[ti - 1]), tx1 = X(ax[tj]);
-        s += '<rect x="' + tx0.toFixed(1) + '" y="' + m.t + '" width="' + Math.max(1, tx1 - tx0).toFixed(1) + '" height="' + h + '" fill="' + (tk === 'b' ? '#2e7d32' : '#8d6e63') +
-          '" fill-opacity="0.16"><title>' + TERRAIN[tk] + ' (×' + terrainFactor(tk) + ' time), ' + fmtKm(prof.d[tj] - prof.d[ti - 1]) + '</title></rect>';
+        s += '<rect x="' + tx0.toFixed(1) + '" y="' + m.t + '" width="' + Math.max(1, tx1 - tx0).toFixed(1) + '" height="' + h + '" fill="url(#hatch-' + tk + ')"><title>' +
+          TERRAIN[tk] + ' (×' + terrainFactor(tk) + ' time), ' + fmtKm(prof.d[tj] - prof.d[ti - 1]) + '</title></rect>';
         ti = tj;
       }
     }
@@ -2015,6 +2057,11 @@
     s += '<rect id="ch-sel" y="' + m.t + '" height="' + h + '" fill="#1565c0" fill-opacity="0.15" width="0"/>';
     s += '<line id="ch-x" y1="' + m.t + '" y2="' + (m.t + h) + '" stroke="#1565c0" visibility="hidden"/>';
     s += '<circle id="ch-dot" r="4" fill="#1565c0" stroke="#fff" visibility="hidden"/>';
+    s += '</g>';
+    if (chartZoom) {      // where the part shown lies in the whole line
+      s += '<rect x="' + m.l + '" y="' + (m.t + h + 1) + '" width="' + w + '" height="3" fill="#ddd"/><rect x="' + (m.l + zf0 * w).toFixed(1) + '" y="' + (m.t + h + 1) +
+        '" width="' + Math.max(2, (zf1 - zf0) * w).toFixed(1) + '" height="3" fill="#c2185b"/>';
+    }
     s += '<rect id="ch-hit" x="' + m.l + '" y="' + m.t + '" width="' + w + '" height="' + h + '" fill="transparent"/>';
     s += '</svg><div class="tip" hidden></div>';
     chartEl.innerHTML = s;
@@ -2024,7 +2071,7 @@
     var hit = chartEl.querySelector('#ch-hit'), dragFrom = null;
     function idxAt(evt) {
       var r = chartEl.getBoundingClientRect(), x = evt.clientX - r.left;
-      var dv = Math.max(0, Math.min(ax[n - 1], (x - m.l) / w * total));
+      var dv = Math.max(0, Math.min(ax[n - 1], v0 + (x - m.l) / w * span));
       return Math.min(n - 1, Math.max(0, lowerBound(ax, dv)));
     }
     hit.addEventListener('mousemove', function (evt) {
@@ -2033,7 +2080,25 @@
       if (dragFrom !== null && Math.abs(i - dragFrom) > 1) { sel = { a: Math.min(dragFrom, i), b: Math.max(dragFrom, i) }; showSelection(); }
     });
     hit.addEventListener('mouseleave', function () { hover(-1); });
+    // zoom: mouse wheel around the cursor; pan: Shift+drag or middle button; double-click: whole line
+    hit.addEventListener('wheel', function (evt) {
+      evt.preventDefault();
+      var r = chartEl.getBoundingClientRect(), fx = Math.max(0, Math.min(1, (evt.clientX - r.left - m.l) / w));
+      var f0 = zf0, f1 = zf1, at = f0 + fx * (f1 - f0), k = evt.deltaY > 0 ? 1.3 : 1 / 1.3;
+      var nw = Math.max(0.002, Math.min(1, (f1 - f0) * k));
+      setChartZoom(at - fx * nw, at - fx * nw + nw);
+    }, { passive: false });
+    hit.addEventListener('dblclick', function () { setChartZoom(0, 1); });
     hit.addEventListener('mousedown', function (evt) {
+      if (evt.button === 1 || (evt.button === 0 && evt.shiftKey)) {
+        if (!chartZoom) return;
+        evt.preventDefault();
+        var x0 = evt.clientX, f00 = zf0, f10 = zf1;
+        var mv = function (e2) { var df = -(e2.clientX - x0) / w * (f10 - f00); setChartZoom(f00 + df, f10 + df, true); };
+        window.addEventListener('mousemove', mv);
+        window.addEventListener('mouseup', function up() { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); });
+        return;
+      }
       if (evt.button !== 0) return;
       dragFrom = idxAt(evt); evt.preventDefault();
       // listen for the release of this drag only (wherever it happens)
@@ -2224,10 +2289,12 @@
       (s.avg >= 0 ? '+' : '') + s.avg.toFixed(1) + '%, ~' + fmtTime(s.time) +
       ' <button id="sel-straight" title="Replace this section with a straight line">Straighten</button>' +
       ' <button id="sel-route" title="Replace this section with a routed path">Re-route</button>' +
+      ' <button id="sel-zoom" title="Zoom the profile to this section (mouse wheel zooms too; double-click shows the whole line)">🔍</button>' +
       ' ' + terrainSelectHtml('sel-terrain') +
       ' <button id="sel-clear">&#x2715;</button>';
     $('sel-terrain').onchange = function () { if (this.value) markSelection(this.value === '-' ? '' : this.value); };
     $('sel-straight').onclick = function () { replaceSelection(false); };
+    $('sel-zoom').onclick = zoomToSelection;
     $('sel-route').onclick = function () { replaceSelection(true); };
     $('sel-clear').onclick = function () { clearSelection(); };
   }
@@ -2531,6 +2598,7 @@
 
   // ---- switching which line is edited ----
   function activate(id) {
+    chartZoom = null; updateZoomButtons();
     var next = lineById(id);
     if (!next || id === activeId) return;
     var cur = activeLine();
@@ -2606,10 +2674,44 @@
     return t;
   }
 
+  /** Names for the list that tell lines apart: a long start shared with other lines is folded into "…",
+      and lines whose names are still the same get their recording date and time (or a number). */
+  function listNames() {
+    var out = {}, names = lines.map(function (l) { return l.name || ''; });
+    lines.forEach(function (l, i) {
+      var nm = names[i], best = 0;
+      names.forEach(function (o, j) {
+        if (j === i) return;
+        var k = 0; while (k < nm.length && k < o.length && nm.charAt(k) === o.charAt(k)) k++;
+        if (k > best) best = k;
+      });
+      // cut the shared start at a word boundary, keep it only if it is long and leaves something to read
+      // prefer a strong separator (" - ", "_", ":", ",", "|"), else the last space
+      var head = best >= nm.length ? '' : nm.slice(0, best), cut = -1, m, re = /\s[-–|]\s|[_:,|]\s*/g;
+      while ((m = re.exec(head))) cut = m.index;
+      if (cut < 0) cut = head.search(/\s+\S*$/);
+      var pre = '', main = nm;
+      if (best >= 12 && cut > 8) { pre = nm.slice(0, cut).replace(/[\s\-_–·,.:]+$/, ''); main = nm.slice(cut).replace(/^[\s\-_–·,.:]+/, ''); }
+      out[l.id] = { pre: pre, main: main || nm };
+    });
+    // still the same? add the recording's start time, else a number
+    var seen = {};
+    lines.forEach(function (l) { var k = out[l.id].main; (seen[k] = seen[k] || []).push(l); });
+    Object.keys(seen).forEach(function (k) {
+      if (seen[k].length < 2) return;
+      seen[k].forEach(function (l, n) {
+        var t = l.times && l.times[0] ? new Date(l.times[0]) : null;
+        out[l.id].extra = t && !isNaN(t) ? t.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + ' ' + t.toTimeString().slice(0, 5) : '#' + (n + 1);
+      });
+    });
+    return out;
+  }
+
   // ---- the list in the sidebar ----
   function renderLines() {
     var ul = $('lines-list'); if (!ul) return;
     ul.innerHTML = '';
+    var shown = listNames();
     lines.forEach(function (l) {
       var isActive = l.id === activeId, li = document.createElement('li');
       li.className = 'ln' + (isActive ? ' active' : '');
@@ -2624,7 +2726,12 @@
         '<button data-a="dup" class="ln-ic" title="Duplicate (e.g. to try a variant)">&#x29C9;</button>' +
         '<button data-a="exp" class="ln-ic" title="Download as GPX">&#x1F4BE;</button>' +
         '<button data-a="del" class="ln-ic" title="Delete this line">&#x2715;</button></span></div>';
-      li.querySelector('.name').textContent = l.name;
+      var nmEl = li.querySelector('.name'), sn = shown[l.id];
+      if (sn && (sn.pre || sn.extra)) {
+        if (sn.pre) { var pr = document.createElement('span'); pr.className = 'name-pre'; pr.textContent = '…'; nmEl.appendChild(pr); }
+        nmEl.appendChild(document.createTextNode(sn.main));
+        if (sn.extra) { var ex = document.createElement('span'); ex.className = 'name-extra'; ex.textContent = ' ' + sn.extra; nmEl.appendChild(ex); }
+      } else nmEl.textContent = l.name;
       li.querySelector('.ln-stats').textContent = lineStatsText(l);
       var col = li.querySelector('input[type=color]'); col.value = l.color;
       col.oninput = function () { l.color = col.value; showLine(l); if (isActive) applyActiveStyle(); drawChart(); scheduleLinesSave(); };
@@ -2645,7 +2752,7 @@
       }
       // rename in place: click the name of the line being edited, or double-click any name
       var nameEl = li.querySelector('.name');
-      nameEl.title = isActive ? 'Click to rename' : 'Double-click to rename';
+      nameEl.title = l.name + '\n' + (isActive ? 'Click to rename' : 'Double-click to rename');
       var startRename = function () {
         var inp = document.createElement('input');
         inp.type = 'text'; inp.className = 'name-edit'; inp.value = l.name;
