@@ -30,22 +30,33 @@
     var z = map.getZoom(), total = prof.d[prof.d.length - 1];
     if (z < 11) return;
     var every = z >= 14 ? 1000 : z >= 13 ? (total > 30000 ? 5000 : 1000) : z >= 12 ? 5000 : 10000;
-    var b = map.getBounds().pad(0.2), i = 0;
+    var b = map.getBounds().pad(0.2), i = 0, col = (al && al.color) || '#c2185b', kmPx = [];
     for (var km = every; km < total; km += every) {
       while (i < prof.d.length - 1 && prof.d[i] < km) i++;
       var q = prof.p[i];
       if (!b.contains(q)) continue;
-      L.marker(q, { icon: L.divIcon({ className: 'km-mark', html: '<b>' + Math.round(km / 1000) + '</b>', iconSize: [18, 18], iconAnchor: [9, 9] }), interactive: false, keyboard: false }).addTo(kmLayer);
+      kmPx.push(map.latLngToLayerPoint(q));
+      // a small tag in the line's colour, white text (drawn with HTML/CSS only: looks the same on every system)
+      var lab = String(Math.round(km / 1000));
+      L.marker(q, { icon: L.divIcon({ className: 'km-tag', html: '<b style="background:' + col + '">' + lab + '</b>', iconSize: [lab.length > 1 ? 22 : 16, 14], iconAnchor: [lab.length > 1 ? 11 : 8, 7] }),
+                    interactive: false, keyboard: false, zIndexOffset: -100 }).addTo(kmLayer);
     }
-    // arrows: about every 120 px along the line
-    var mPerPx = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / (256 * Math.pow(2, z)), gap = Math.max(60, 120 * mPerPx), next = gap / 2;
+    // direction arrows: a white chevron drawn on the line, about every 150 px, not next to a km tag
+    var mPerPx = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / (256 * Math.pow(2, z)), gap = Math.max(60, 150 * mPerPx), next = gap / 2;
     for (var j = 1; j < prof.d.length - 1; j++) {
       if (prof.d[j] < next) continue;
       next = prof.d[j] + gap;
-      var a = map.latLngToLayerPoint(prof.p[Math.max(0, j - 2)]), c = map.latLngToLayerPoint(prof.p[Math.min(prof.d.length - 1, j + 2)]);
       if (!b.contains(prof.p[j])) continue;
+      var here = map.latLngToLayerPoint(prof.p[j]);
+      if (kmPx.some(function (k) { return k.distanceTo(here) < 30; })) continue;
+      var a = map.latLngToLayerPoint(prof.p[Math.max(0, j - 3)]), c = map.latLngToLayerPoint(prof.p[Math.min(prof.d.length - 1, j + 3)]);
       var ang = Math.atan2(c.y - a.y, c.x - a.x) * 180 / Math.PI;
-      L.marker(prof.p[j], { icon: L.divIcon({ className: 'dir-arrow', html: '<span style="transform:rotate(' + ang.toFixed(0) + 'deg)">➤</span>', iconSize: [12, 12], iconAnchor: [6, 6] }), interactive: false, keyboard: false }).addTo(kmLayer);
+      var chev = 'M5.5 4 L10.5 8 L5.5 12';
+      L.marker(prof.p[j], { icon: L.divIcon({ className: 'dir-chev', iconSize: [16, 16], iconAnchor: [8, 8],
+        html: '<svg width="16" height="16" viewBox="0 0 16 16" style="transform:rotate(' + ang.toFixed(0) + 'deg)">' +
+          '<path d="' + chev + '" fill="none" stroke="' + col + '" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="' + chev + '" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>' }),
+        interactive: false, keyboard: false }).addTo(kmLayer);
     }
   }
   P.on('profile', drawKm);
