@@ -2748,6 +2748,7 @@
   }
 
   // ---- the list in the sidebar ----
+  var dragId = null;
   function renderLines() {
     var ul = $('lines-list'); if (!ul) return;
     ul.innerHTML = '';
@@ -2756,7 +2757,7 @@
       var isActive = l.id === activeId, li = document.createElement('li');
       li.className = 'ln' + (isActive ? ' active' : '');
       li.innerHTML =
-        '<div class="li-top"><input type="color" title="Colour"><input type="checkbox" class="vis" title="Show on the map">' +
+        '<div class="li-top"><span class="ln-grip" draggable="true" title="Drag up or down to reorder (lines higher up are drawn on top)">&#x22EE;&#x22EE;</span><input type="color" title="Colour"><input type="checkbox" class="vis" title="Show on the map">' +
         '<span class="name" title="Double-click to rename"></span>' +
         (isActive ? '<span class="badge" title="This is the line you are editing">editing</span>' : '<button data-a="edit" class="ln-edit" title="Edit this line (the one you are editing now is kept)">Edit</button>') + '</div>' +
         '<div class="ln-bottom"><span class="hint ln-stats"></span><span class="ln-icons">' +
@@ -2778,7 +2779,7 @@
       col.onchange = flushLinesSave;
       var vis = li.querySelector('.vis'); vis.checked = l.visible;
       vis.title = isActive ? 'Show on the map (hide it temporarily while you look at other lines)' : 'Show on the map';
-      vis.onchange = function () { l.visible = vis.checked; showLine(l); if (isActive) applyActiveStyle(); drawChart(); flushLinesSave(); };
+      vis.onchange = function () { l.visible = vis.checked; showLine(l); if (isActive) applyActiveStyle(); drawChart(); flushLinesSave(); Planner.emit('lines'); };
       var pr = li.querySelector('.prof');
       if (pr) {
         pr.checked = l.inProfile;
@@ -2831,6 +2832,30 @@
         }
         renderLines(); drawChart(); scheduleLinesSave();
       };
+      // reorder: drag the grip up or down
+      li.dataset.id = l.id;
+      var grip = li.querySelector('.ln-grip');
+      grip.addEventListener('dragstart', function (e) { dragId = l.id; li.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', l.id); e.dataTransfer.setDragImage(li, 10, 10); });
+      grip.addEventListener('dragend', function () { dragId = null; li.classList.remove('dragging'); ul.querySelectorAll('.drop-above, .drop-below').forEach(function (x) { x.classList.remove('drop-above', 'drop-below'); }); });
+      li.addEventListener('dragover', function (e) {
+        if (!dragId || dragId === l.id) return;
+        e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move';
+        var r = li.getBoundingClientRect(), above = e.clientY < r.top + r.height / 2;
+        li.classList.toggle('drop-above', above); li.classList.toggle('drop-below', !above);
+      });
+      li.addEventListener('dragleave', function () { li.classList.remove('drop-above', 'drop-below'); });
+      li.addEventListener('drop', function (e) {
+        if (!dragId || dragId === l.id) return;
+        e.preventDefault(); e.stopPropagation();
+        var r = li.getBoundingClientRect(), above = e.clientY < r.top + r.height / 2;
+        var from = lines.findIndex(function (x) { return x.id === dragId; }); if (from < 0) return;
+        var moved = lines.splice(from, 1)[0], to = lines.findIndex(function (x) { return x.id === l.id; });
+        lines.splice(above ? to : to + 1, 0, moved);
+        dragId = null;
+        // the map draws the lines in list order: the top of the list on top
+        lines.slice().reverse().forEach(function (x) { if (x.layer && x.layer.bringToFront) x.layer.bringToFront(); });
+        renderLines(); flushLinesSave(); drawChart(); Planner.emit('lines');
+      });
       ul.appendChild(li);
       if (!isActive && !l.prof && l.pts.length > 1) lineProfile(l).then(function () {
         var st = li.querySelector('.ln-stats'); if (st) st.textContent = lineStatsText(l);

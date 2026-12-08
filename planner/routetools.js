@@ -49,6 +49,7 @@
     }
   }
   P.on('profile', drawKm);
+  P.on('lines', drawKm);
   map.on('zoomend moveend', drawKm);
 
   // ---------------- share link ----------------

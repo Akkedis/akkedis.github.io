@@ -163,6 +163,7 @@
     return s;
   });
   P.on('profile', render);
+  P.on('lines', render);
   P.on('waypoints', function () { if (selfEmit) renderPanel(); else if (!rendering) render(); });
   P.on('timecfg', renderPanel);
   P.on('startchange', renderPanel);

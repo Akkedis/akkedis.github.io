@@ -352,3 +352,9 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 .vs-list div { cursor: pointer; padding: 1px 0; }
 .vs-list div:hover { background: #fff3e0; }
 .day-start { font-size: 11px; padding: 0 2px; width: 72px; }
+/* reordering lines */
+.ln-grip { cursor: grab; color: #aaa; font-size: 12px; letter-spacing: -3px; padding: 0 3px 0 0; user-select: none; }
+.ln-grip:hover { color: #555; }
+.list li.dragging { opacity: .45; }
+.list li.drop-above { box-shadow: 0 -3px 0 #c2185b; }
+.list li.drop-below { box-shadow: 0 3px 0 #c2185b; }
