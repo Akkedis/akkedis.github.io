@@ -24,7 +24,7 @@
       '&timezone=auto&forecast_days=16&wind_speed_unit=kmh' +
       '&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,' +
       'wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max,sunrise,sunset' +
-      '&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,relative_humidity_2m';
+      '&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,relative_humidity_2m,uv_index';
     var p = fetch(url).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
     cache[key] = { t: Date.now(), p: p };
     p.catch(function () { delete cache[key]; });
@@ -141,6 +141,8 @@
   }
 
   P.weather = weatherAt;
+  P.forecast = forecast;
+  P.forecastHour = hourIndex;
   P.weatherRoute = weatherRoute;
   P.menuItems.push(function (ll) { return [{ label: 'Weather forecast here', icon: '☁', action: function () { weatherAt([ll.lat, ll.lng], ll.lat.toFixed(4) + ', ' + ll.lng.toFixed(4)); } }]; });
   // a button next to the start time

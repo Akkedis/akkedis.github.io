@@ -185,6 +185,7 @@
       }
       state.cats = cats; state.key = key; state.trees = polys.length > 0;
       renderInfo(); P.redraw();
+      P.emit('sunshade', state);
     });
   }
   function renderInfo() {
