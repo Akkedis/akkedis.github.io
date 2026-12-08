@@ -358,3 +358,29 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 .list li.dragging { opacity: .45; }
 .list li.drop-above { box-shadow: 0 -3px 0 #c2185b; }
 .list li.drop-below { box-shadow: 0 3px 0 #c2185b; }
+
+/* sub-folds inside a fold: same marker, indented, a little smaller */
+details.sub { margin: 3px 0 3px 10px; }
+details.sub > summary { cursor: pointer; font-size: 12px; color: #444; list-style: none; display: flex; align-items: center; gap: 5px; }
+details.sub > summary::-webkit-details-marker { display: none; }
+details.sub > summary::before { content: '\25B8'; font-size: 9px; color: #aaa; width: 9px; }
+details.sub[open] > summary::before { content: '\25BE'; }
+details.sub[open] { padding-bottom: 2px; }
+details.fold > :not(summary) { margin-left: 2px; }
+
+/* start time & daylight: a table, one row per day */
+.day-row input[type=datetime-local] { max-width: 165px; }
+.day-tab2 { width: 100%; border-collapse: collapse; font-size: 12px; margin: 4px 0 2px; }
+.day-tab2 th { text-align: left; font-weight: 600; color: #777; font-size: 10.5px; text-transform: uppercase; letter-spacing: .02em; border-bottom: 1px solid #ddd; padding: 1px 3px; }
+.day-tab2 td { padding: 2px 3px; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
+.day-tab2 td:first-child, .day-tab2 th:first-child { width: 14px; padding-left: 0; }
+.day-tab2 tr.dt-late td { background: #ffebee; }
+.day-tab2 tr.dt-early td { background: #fff8e1; }
+.day-tab2 .day-start { width: 64px; }
+.day-tab2 sup { color: #888; font-size: 9px; }
+#day-info .day-warn { font-size: 11.5px; }
+.day-tab2 { font-size: 11.5px; table-layout: auto; }
+.day-tab2 td, .day-tab2 th { padding: 2px 2px; }
+.day-tab2 .day-start { width: 54px; font-size: 11px; padding: 0 1px; border: 1px solid #ccc; border-radius: 3px; }
+.day-tab2 .day-start::-webkit-calendar-picker-indicator { display: none; }
+.day-tab2 .day-start { width: 64px; }

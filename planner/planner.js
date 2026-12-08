@@ -1137,6 +1137,8 @@
   }
   /** Route from a to b. Resolves to the points to append (after a), with .warning set if the router could not reach b. */
   function brouter(a, b) {
+    // "River / stream course": follow the waterways in OpenStreetMap (river.js) instead of BRouter
+    if ($('profile').value === 'river' && Planner.riverRoute) return Planner.riverRoute(a, b);
     return profileId().then(function (prof) {
       return brouterOnce(a, b, prof).catch(function (err) {
         // uploaded profiles expire on the server: upload again once

@@ -190,18 +190,22 @@
   function renderInfo() {
     var el = U.$('day-info'), sunEl = U.$('sun-info'), prof = P.profile(), est = P.estimate();
     if (!prof || !est || prof.p.length < 2) { el.innerHTML = ''; sunEl.innerHTML = '<div class="hint">Draw or open a line.</div>'; U.$('day-sum').textContent = ''; U.$('sun-sum').textContent = ''; return; }
-    var sc = schedule(), st = startDate(), html = '', multi = sc.days.length > 1, late = false, fin = sc.days[sc.days.length - 1].finish;
+    var sc = schedule(), st = startDate(), multi = sc.days.length > 1, late = false, fin = sc.days[sc.days.length - 1].finish, warns = [];
+    var html = '<table class="day-tab2"><tr><th>' + (multi ? 'Day' : '') + '</th><th>Date</th><th>Start</th><th>Finish</th><th>Sunset</th><th title="Daylight left at the finish">Spare</th></tr>';
     sc.days.forEach(function (dy, k) {
-      var tt = dy.sun, ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - dy.finish) / 3600000 : 0;
-      if (ok && spare < 0) late = true;
-      html += '<div class="' + (multi ? 'day-line' : '') + '">' + (multi ? '<b>Day ' + (k + 1) + '</b> <span class="hint">' + dy.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + '</span> ' +
-        (k ? '<input type="time" class="day-start" data-k="' + k + '" value="' + clock(dy.start) + '" title="When you start walking on day ' + (k + 1) + '">' : clock(dy.start)) + ' → ' : 'Finish ') + '~<b>' + clock(dy.finish) + '</b>' + (dy.finish.getDate() !== dy.start.getDate() ? ' <span class="hint">(next day)</span>' : '') +
-        (ok ? (multi ? ' · sunset ' + clock(tt.sunset) : ' · sunrise ' + clock(tt.sunrise) + ' · sunset <b>' + clock(tt.sunset) + '</b>') : '') + '</div>';
-      if (ok && dy.start < tt.sunrise) html += '<div class="day-warn">' + (multi ? 'Day ' + (k + 1) + ' starts ' : 'Starts ') + U.fmtTime((tt.sunrise - dy.start) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')</div>';
-      if (ok) html += spare >= 0 ? '<div class="day-ok">' + (multi ? '&nbsp; ' : '') + U.fmtTime(spare) + ' of daylight to spare</div>'
-        : '<div class="day-warn">' + (multi ? '&nbsp; ' : '') + 'Finishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')</div>';
+      var tt = dy.sun, ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - dy.finish) / 3600000 : NaN, early = ok && dy.start < tt.sunrise;
+      if (ok && spare < 0) { late = true; warns.push((multi ? 'Day ' + (k + 1) + ': f' : 'F') + 'inishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')'); }
+      if (early) warns.push((multi ? 'Day ' + (k + 1) + ': s' : 'S') + 'tarts ' + U.fmtTime((tt.sunrise - dy.start) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')');
+      html += '<tr class="' + (ok && spare < 0 ? 'dt-late' : early ? 'dt-early' : '') + '"><td><b>' + (multi ? k + 1 : '') + '</b></td>' +
+        '<td>' + dy.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' }) + '</td>' +
+        '<td>' + (k ? '<input type="time" class="day-start" data-k="' + k + '" value="' + clock(dy.start) + '" title="When you start walking on day ' + (k + 1) + '">' : clock(dy.start)) + '</td>' +
+        '<td><b>' + clock(dy.finish) + '</b>' + (dy.finish.getDate() !== dy.start.getDate() ? '<sup title="next day">+1</sup>' : '') + '</td>' +
+        '<td>' + (ok ? clock(tt.sunset) : '–') + '</td>' +
+        '<td class="' + (ok && spare < 0 ? 'day-warn' : 'day-ok') + '">' + (ok ? (spare < 0 ? '−' : '') + U.fmtTime(Math.abs(spare)) : '') + '</td></tr>';
     });
-    if (multi) html += '<div class="hint">Days split at waypoints marked “end of day”. Set each day’s start time above.</div>';
+    html += '</table>';
+    if (warns.length) html += warns.map(function (w) { return '<div class="day-warn">⚠ ' + w + '</div>'; }).join('');
+    if (multi) html += '<div class="hint">Days split at waypoints marked “end of day”. Change day ' + (sc.days.length > 2 ? '2+' : '2') + ' start times in the table.</div>';
     var sunHtml = '', sunSum = '';
     if (state.cats && state.prof === prof) {
       var hrs = {}, cats = state.cats;

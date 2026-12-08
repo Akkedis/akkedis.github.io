@@ -174,7 +174,8 @@
   function render() {
     var prof = state.prof;
     if (!prof || !state.ids) {
-      box.innerHTML = state.status ? '<div class="hint">' + esc(state.status) + '</div>' : '';
+      box.innerHTML = state.status ? '<details id="f-ways" class="fold"><summary>Way types &amp; surfaces <span class="fold-sum">' +
+        esc(/loading/.test(state.status) ? 'loading…' : 'unavailable') + '</span></summary><div class="hint">' + esc(state.status) + '</div></details>' : '';
       return;
     }
     var total = prof.d[prof.d.length - 1] || 1, html = '';
