@@ -159,7 +159,8 @@
 
   // ---------------- UI: sidebar breakdown + profile band + map highlight ----------------
   var box = document.createElement('div'); box.id = 'ways'; box.className = 'ways';
-  var statsEl = U.$('stats'); statsEl.parentNode.insertBefore(box, statsEl.nextSibling);
+  var slot = U.$('ways-slot');
+  if (slot) slot.appendChild(box); else { var statsEl = U.$('stats'); statsEl.parentNode.insertBefore(box, statsEl.nextSibling); }
   var hlLayer = L.layerGroup().addTo(map);
   var state = { prof: null, ids: null, status: '' };
   var saved = P.saved;
@@ -181,7 +182,7 @@
       var cats = catsFor(v, state.ids), len = lengths(prof, cats), defs = VIEWS[v].cats, keys = Object.keys(defs).filter(function (k) { return len[k] > 0; });
       if (v === 'sac' && keys.length === 1 && keys[0] === 'none') return;
       html += '<div class="wv"><div class="wv-h"><span>' + VIEWS[v].title + '</span>' +
-        '<label title="Show this as a band along the bottom of the elevation profile"><input type="radio" name="wayband" value="' + v + '"' + (saved.wayBand === v ? ' checked' : '') + '> on profile</label></div>' +
+        '<label title="Show this as a band along the bottom of the elevation profile (untick for none)"><input type="checkbox" class="wayband" value="' + v + '"' + (saved.wayBand === v ? ' checked' : '') + '> on profile</label></div>' +
         '<div class="wv-bar">' + keys.map(function (k) { return '<i data-v="' + v + '" data-k="' + k + '" style="width:' + (len[k] / total * 100).toFixed(2) + '%;background:' + defs[k][1] + '" title="' + esc(defs[k][0]) + ': ' + U.fmtKm(len[k]) + '"></i>'; }).join('') + '</div>' +
         '<div class="wv-leg">' + keys.map(function (k) { return '<span data-v="' + v + '" data-k="' + k + '"><i style="background:' + defs[k][1] + '"></i>' + esc(defs[k][0]) + ' <b>' + U.fmtKm(len[k]) + '</b></span>'; }).join('') + '</div></div>';
     });
@@ -201,11 +202,15 @@
     var off = lengths(prof, catsFor('way', state.ids)).off || 0;
     if (off > 100) html += '<div class="btns"><button id="ways-bundu" title="Mark the parts of the line that are not on any OSM path or road as bundu bashing in the time estimate">Mark ' + U.fmtKm(off) + ' off path as bundu bashing</button></div>';
     html += '<div class="hint wv-src">From OpenStreetMap (paths within ' + MATCH_D + ' m of the line). Hover a colour to see it on the map.</div>';
-    box.innerHTML = '<details class="fold" ' + (saved.waysOpen ? 'open' : '') + '><summary>Way types &amp; surfaces <span class="fold-sum">' +
+    box.innerHTML = '<details id="f-ways" class="fold" ' + (P.isOpen('f-ways', false) ? 'open' : '') + '><summary>Way types &amp; surfaces <span class="fold-sum">' +
       (off > 100 ? U.fmtKm(off) + ' off path' : '') + '</span></summary>' + html + '</details>';
-    var det = box.querySelector('details');
-    det.addEventListener('toggle', function () { saved.waysOpen = det.open; P.persist(); });
-    box.querySelectorAll('input[name=wayband]').forEach(function (r) { r.onchange = function () { saved.wayBand = r.value; P.persist(); P.redraw(); }; });
+    box.querySelectorAll('input.wayband').forEach(function (r) {
+      r.onchange = function () {
+        saved.wayBand = r.checked ? r.value : 'none';
+        box.querySelectorAll('input.wayband').forEach(function (o) { if (o !== r) o.checked = false; });
+        P.persist(); P.redraw();
+      };
+    });
     box.querySelectorAll('[data-k]').forEach(function (el) {
       el.onmouseenter = function () { highlight(el.dataset.v, el.dataset.k); };
       el.onmouseleave = function () { hlLayer.clearLayers(); };

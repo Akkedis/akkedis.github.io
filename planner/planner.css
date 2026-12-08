@@ -276,9 +276,12 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 .poi-cats { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; font-size: 12px; }
 .poi-cats label { display: flex; align-items: center; gap: 3px; white-space: nowrap; overflow: hidden; }
 .poi-sw { display: inline-flex; width: 15px; height: 15px; border-radius: 50%; color: #fff; font-size: 9px; align-items: center; justify-content: center; flex: none; }
-/* a selection on the profile gets its own row in the header, so its buttons are never cut off */
-#pp-sel:not(:empty) { order: 20; flex: 1 0 100%; overflow: visible; white-space: normal; font-size: 12px; }
-#pp-sel select { font-size: 12px; padding: 0 2px; }
+/* a selection on the profile stays in the header row: it takes the place of the title, line chips and legend */
+.pp-head:has(#pp-sel:not(:empty)) #pp-title, .pp-head:has(#pp-sel:not(:empty)) .legend, .pp-head:has(#pp-sel:not(:empty)) #pp-lines { display: none; }
+#pp-sel:not(:empty) { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
+#pp-sel select { font-size: 12px; padding: 0 2px; max-width: 110px; }
+#pp-sel button { padding: 0 5px; }
+.pp-head:has(#pp-sel:not(:empty)) { flex-wrap: nowrap; }
 
 /* ---------- start time, daylight, sun & shade ---------- */
 .day { margin-top: 6px; font-size: 12px; }
@@ -306,3 +309,14 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 .wx-arrow { display: inline-block; margin-right: 2px; color: #1565c0; font-weight: 700; }
 .wx-hrs { display: flex; overflow-x: auto; gap: 2px; padding: 2px 0; }
 .wx-hrs > div { display: flex; flex-direction: column; align-items: center; min-width: 46px; background: #f7f9fc; border-radius: 4px; padding: 3px 2px; gap: 1px; }
+
+/* ---------- terrain overlays ---------- */
+.terrain-box { background: rgba(255,255,255,.94); border-radius: 5px; box-shadow: 0 1px 5px rgba(0,0,0,.3); padding: 5px 8px; font-size: 11px; max-width: 330px; }
+.terrain-box[hidden] { display: none; }
+.tb-sec + .tb-sec { border-top: 1px solid #ddd; margin-top: 5px; padding-top: 5px; }
+.tb-leg { display: flex; flex-wrap: wrap; gap: 1px 8px; margin-top: 2px; }
+.tb-leg i { display: inline-block; width: 11px; height: 9px; margin-right: 2px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.15); }
+.tb-row { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
+.tb-row input[type=date] { font-size: 11px; padding: 0 2px; }
+.tb-row b { font-size: 14px; min-width: 42px; }
+.tb-row .icon-btn { font-size: 11px; padding: 0 5px; }

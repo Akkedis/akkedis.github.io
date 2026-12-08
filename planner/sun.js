@@ -48,17 +48,67 @@
   function clock(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
   P.startDate = startDate;
 
-  var box = document.createElement('div'); box.id = 'day'; box.className = 'day';
-  var statsEl = U.$('stats'); statsEl.parentNode.insertBefore(box, statsEl.nextSibling);
-  box.innerHTML = '<div class="day-row"><label title="When you start walking: gives the clock time along the line, the finish time against sunset, and sun or shade along the way">Start ' +
-    '<input id="start-at" type="datetime-local"></label><button id="start-now" class="icon-btn" title="Start now">now</button></div><div id="day-info"></div>';
+  var box = document.createElement('details'); box.id = 'day'; box.className = 'day fold';
+  var slot = U.$('day-slot');
+  if (slot) slot.appendChild(box); else { var statsEl = U.$('stats'); statsEl.parentNode.insertBefore(box, statsEl.nextSibling); }
+  box.open = P.isOpen('day', true);
+  box.innerHTML = '<summary>Start time &amp; daylight <span id="day-sum" class="fold-sum"></span></summary>' +
+    '<div class="day-row"><label title="When you start walking: gives the clock time along the line, the finish time against sunset, and sun or shade along the way">Start ' +
+    '<input id="start-at" type="datetime-local"></label><button id="start-now" class="icon-btn" title="Start now">now</button></div><div id="day-info"></div>' +
+    '<details id="f-sun" class="sub"><summary>Sun &amp; shade <span id="sun-sum" class="fold-sum"></span></summary>' +
+    '<label class="row" style="justify-content:flex-start;margin:2px 0" title="A band along the top of the elevation profile: sun, shade, twilight, dark"><input type="checkbox" id="sun-band"> Show on the profile</label>' +
+    '<div id="sun-info"></div></details>';
+  U.$('f-sun').open = P.isOpen('f-sun', false);
+  U.$('sun-band').checked = saved.sunBand !== false;
+  U.$('sun-band').onchange = function () { saved.sunBand = this.checked; P.persist(); P.redraw(); };
   var inp = U.$('start-at');
   inp.value = localInput(startDate());
-  inp.addEventListener('change', function () { var d = new Date(inp.value); if (!isNaN(d)) { saved.startAt = d.toISOString(); P.persist(); update(); } });
-  U.$('start-now').onclick = function () { var d = new Date(); d.setSeconds(0, 0); inp.value = localInput(d); saved.startAt = d.toISOString(); P.persist(); update(); };
+  inp.addEventListener('change', function () { var d = new Date(inp.value); if (!isNaN(d)) { saved.startAt = d.toISOString(); P.persist(); update(); P.emit('startchange'); } });
+  U.$('start-now').onclick = function () { var d = new Date(); d.setSeconds(0, 0); inp.value = localInput(d); saved.startAt = d.toISOString(); P.persist(); update(); P.emit('startchange'); };
 
   // ---------------- sun or shade along the line ----------------
-  var CAT = { sun: ['In sun', '#fbc02d'], low: ['Low sun (under 10°)', '#ffe082'], shade: ['Terrain shade', '#78909c'], dusk: ['Twilight', '#7e57c2'], night: ['Dark', '#263238'] };
+  var CAT = { sun: ['In sun', '#fbc02d'], low: ['Low sun (under 10°)', '#ffe082'], trees: ['Tree shade (mapped forest)', '#558b2f'], shade: ['Terrain shade', '#78909c'],
+    dusk: ['Twilight', '#7e57c2'], night: ['Dark', '#263238'] };
+
+  // ---------------- forest and woodland from OpenStreetMap (tree shade) ----------------
+  var forestCache = {};
+  /** Forest/wood polygons around the bounding box: [{ b: [s,w,n,e], segs: [[lat,lng,lat,lng]...] }]; segments of all rings, even-odd. */
+  function forests(s0, w0, n0, e0) {
+    var key = [s0, w0, n0, e0].map(function (v) { return v.toFixed(3); }).join(',');
+    if (forestCache[key]) return forestCache[key];
+    if (!P.overpass) return Promise.resolve([]);
+    var bb = '(' + key + ')';
+    forestCache[key] = P.overpass('[out:json][timeout:40];(way["natural"="wood"]' + bb + ';way["landuse"="forest"]' + bb + ';relation["natural"="wood"]' + bb + ';relation["landuse"="forest"]' + bb + ';);out geom qt;', 45000)
+      .then(function (js) {
+        var polys = [];
+        (js.elements || []).forEach(function (el) {
+          var rings = el.type === 'way' ? [el.geometry || []] : (el.members || []).filter(function (m) { return m.type === 'way' && m.geometry; }).map(function (m) { return m.geometry; });
+          var segs = [], b = [90, 180, -90, -180];
+          rings.forEach(function (g) {
+            for (var i = 0; i < g.length - 1; i++) {
+              segs.push([g[i].lat, g[i].lon, g[i + 1].lat, g[i + 1].lon]);
+              b[0] = Math.min(b[0], g[i].lat); b[2] = Math.max(b[2], g[i].lat); b[1] = Math.min(b[1], g[i].lon); b[3] = Math.max(b[3], g[i].lon);
+            }
+          });
+          if (segs.length > 2) polys.push({ b: b, segs: segs });
+        });
+        return polys;
+      }).catch(function () { delete forestCache[key]; return []; });
+    return forestCache[key];
+  }
+  function inForest(q, polys) {
+    for (var k = 0; k < polys.length; k++) {
+      var pl = polys[k], b = pl.b;
+      if (q[0] < b[0] || q[0] > b[2] || q[1] < b[1] || q[1] > b[3]) continue;
+      var inside = false;
+      for (var i = 0; i < pl.segs.length; i++) {
+        var sg = pl.segs[i];
+        if ((sg[0] > q[0]) !== (sg[2] > q[0]) && q[1] < (sg[3] - sg[1]) * (q[0] - sg[0]) / (sg[2] - sg[0]) + sg[1]) inside = !inside;
+      }
+      if (inside) return true;
+    }
+    return false;
+  }
   var state = { prof: null, cats: null, key: '' };
   var kmLat = 110540;
   /** Is the sun hidden by terrain at q (height h0) for sun position s? Walks towards the sun over the elevation tiles. */
@@ -86,22 +136,24 @@
     for (var la = s0 - padLat; la <= n0 + padLat + 0.02; la += 0.02) for (var ln = w0 - padLng; ln <= e0 + padLng + 0.02; ln += 0.02) grid.push([la, ln]);
     var token = state.token = {};
     state.cats = null; state.prof = prof; renderInfo();
-    P.elevation.load(grid.length > 900 ? prof.p.filter(function (_, i) { return i % 20 === 0; }) : grid).then(function () {
+    var fpad = 0.002;
+    Promise.all([P.elevation.load(grid.length > 900 ? prof.p.filter(function (_, i) { return i % 20 === 0; }) : grid), forests(s0 - fpad, w0 - fpad, n0 + fpad, e0 + fpad)]).then(function (res) {
       if (state.token !== token || prof !== P.profile()) return;
+      var polys = res[1] || [];
       var n = prof.p.length, cats = new Array(n), step = 5, last = null;
       for (var i = 0; i < n; i++) {
         if (i % step && i !== n - 1 && last) { cats[i] = last; continue; }
         var t = new Date(t0 + est[i] * 3600000), q = prof.p[i], s = position(t, q[0], q[1]);
-        var c = s.alt < -6 ? 'night' : s.alt < -0.833 ? 'dusk' : shaded(q, prof.e[i] + 2, s) ? 'shade' : s.alt < 10 ? 'low' : 'sun';
+        var c = s.alt < -6 ? 'night' : s.alt < -0.833 ? 'dusk' : shaded(q, prof.e[i] + 2, s) ? 'shade' : polys.length && inForest(q, polys) ? 'trees' : s.alt < 10 ? 'low' : 'sun';
         cats[i] = last = c;
       }
-      state.cats = cats; state.key = key;
+      state.cats = cats; state.key = key; state.trees = polys.length > 0;
       renderInfo(); P.redraw();
     });
   }
   function renderInfo() {
-    var el = U.$('day-info'), prof = P.profile(), est = P.estimate();
-    if (!prof || !est || prof.p.length < 2) { el.innerHTML = ''; return; }
+    var el = U.$('day-info'), sunEl = U.$('sun-info'), prof = P.profile(), est = P.estimate();
+    if (!prof || !est || prof.p.length < 2) { el.innerHTML = ''; sunEl.innerHTML = '<div class="hint">Draw or open a line.</div>'; U.$('day-sum').textContent = ''; U.$('sun-sum').textContent = ''; return; }
     var st = startDate(), q = prof.p[0], tt = times(st, q[0], q[1]), totalH = P.walkTime(0, prof.d.length - 1);
     var fin = new Date(st.getTime() + totalH * 3600000), html = '';
     var ok = !isNaN(tt.sunset), spare = ok ? (tt.sunset - fin) / 3600000 : 0;
@@ -110,13 +162,19 @@
     if (ok && st < tt.sunrise) html += '<div class="day-warn">Starts ' + U.fmtTime((tt.sunrise - st) / 3600000) + ' before sunrise (first light ' + clock(tt.dawn) + ')</div>';
     if (ok) html += spare >= 0 ? '<div class="day-ok">' + U.fmtTime(spare) + ' of daylight to spare</div>'
       : '<div class="day-warn">Finishes ' + U.fmtTime(-spare) + ' after sunset (dark from about ' + clock(tt.dusk) + ')</div>';
+    var sunHtml = '', sunSum = '';
     if (state.cats && state.prof === prof) {
       var hrs = {}, cats = state.cats;
       for (var i = 1; i < cats.length; i++) hrs[cats[i]] = (hrs[cats[i]] || 0) + (est[i] - est[i - 1]);
-      html += '<div class="day-sun">' + Object.keys(CAT).filter(function (k) { return hrs[k] > 1 / 60; }).map(function (k) {
-        return '<span><i style="background:' + CAT[k][1] + '"></i>' + CAT[k][0] + ' <b>' + U.fmtTime(hrs[k]) + '</b></span>'; }).join('') + '</div>';
-    } else if (state.prof === prof) html += '<div class="hint">Working out sun and shade…</div>';
-    el.innerHTML = html;
+      sunHtml = '<div class="day-sun">' + Object.keys(CAT).filter(function (k) { return hrs[k] > 1 / 60; }).map(function (k) {
+        return '<span><i style="background:' + CAT[k][1] + '"></i>' + CAT[k][0] + ' <b>' + U.fmtTime(hrs[k]) + '</b></span>'; }).join('') + '</div>' +
+        '<div class="hint">Terrain shadows from the ~30 m terrain model' + (state.trees ? '; tree shade from forest and woodland mapped in OpenStreetMap' : '') + '.</div>';
+      var shadeH = (hrs.shade || 0) + (hrs.trees || 0), sunH = (hrs.sun || 0) + (hrs.low || 0);
+      sunSum = U.fmtTime(sunH) + ' sun' + (shadeH > 1 / 60 ? ' · ' + U.fmtTime(shadeH) + ' shade' : '');
+    } else if (state.prof === prof) sunHtml = '<div class="hint">Working out sun and shade…</div>';
+    el.innerHTML = html; sunEl.innerHTML = sunHtml;
+    U.$('sun-sum').textContent = sunSum;
+    U.$('day-sum').textContent = 'start ' + clock(st) + ' · finish ' + clock(fin) + (ok && spare < 0 ? ' · after dark!' : '');
   }
   var timer = null;
   function update() { clearTimeout(timer); timer = setTimeout(analyse, 400); renderInfo(); }
@@ -126,6 +184,7 @@
   // sun / shade band along the top of the profile, and the sunset spot
   P.chartLayers.push(function (ctx) {
     var s = '';
+    if (saved.sunBand === false) return '';
     if (state.cats && state.prof === ctx.prof && ctx.mode !== 'location') {
       var cats = state.cats, n = Math.min(cats.length, ctx.n), y = ctx.top;
       for (var i = 1; i < n; i++) {

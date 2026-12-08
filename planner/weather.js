@@ -134,5 +134,5 @@
   P.menuItems.push(function (ll) { return [{ label: 'Weather forecast here', icon: '☁', action: function () { weatherAt([ll.lat, ll.lng], ll.lat.toFixed(4) + ', ' + ll.lng.toFixed(4)); } }]; });
   // a button next to the start time
   var row = document.querySelector('#day .day-row');
-  if (row) { var b = document.createElement('button'); b.className = 'icon-btn'; b.textContent = '☁ weather'; b.title = 'Forecast at the start, the high point and the finish, at the hour you will be there'; b.onclick = weatherRoute; row.appendChild(b); }
+  if (row) { var b = document.createElement('button'); b.className = 'icon-btn'; b.textContent = '☁'; b.title = 'Forecast at the start, the high point and the finish, at the hour you will be there'; b.onclick = weatherRoute; row.appendChild(b); }
 })();

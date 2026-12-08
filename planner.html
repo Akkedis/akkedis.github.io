@@ -25,37 +25,6 @@
         <button data-mode="straight" title="Each click adds a straight section (S). Hold Shift for a routed section.">&#x270F;&#xFE0F; Straight</button>
         <button data-mode="off"      title="Clicks on the map add nothing; you can still drag and edit the line (O)">&#x270B; Off</button>
       </div>
-      <label class="row">Routing
-        <select id="profile">
-          <option value="hiking-mountain">Hiking &ndash; mountain</option>
-          <option value="shortest">Any path / track / road (shortest)</option>
-          <option value="trekking">Trekking bike</option>
-          <option value="mtb">Mountain bike</option>
-          <option value="car-fast">Car</option>
-        </select>
-      </label>
-      <details id="route-settings" class="fold">
-        <summary>Settings <span id="rs-summary" class="fold-sum"></span></summary>
-        <label class="row" style="justify-content:flex-start" title="Also route along paths tagged access=private in OpenStreetMap (e.g. paths to club huts). Only use them where you have permission.">
-          <input id="allow-private" type="checkbox"> Allow private paths</label>
-        <label class="row" title="Hardest path grade (SAC scale, from the sac_scale tag in OpenStreetMap) the hiking router may use. Harder paths are still used only when they help; above the limit they are avoided almost at any cost.">Max difficulty
-          <select id="sac-max">
-            <option value="2">T2 mountain hiking</option>
-            <option value="3">T3 demanding mountain (default)</option>
-            <option value="4">T4 alpine hiking</option>
-            <option value="5">T5 demanding alpine</option>
-            <option value="6">T6 difficult alpine (any)</option>
-          </select>
-        </label>
-        <div class="climb-box" title="BRouter adds 'virtual distance' for climbing: with 10, a route with 20 m less climb wins if it is less than 200 m longer. Gentle slopes under the cut-off are free.">
-          <label><input id="climb-on" type="checkbox"> Penalise climbing</label>
-          <label class="slider-row">1 m up = <input id="climb-up" type="range" min="0" max="50" step="1" value="10"><output for="climb-up"></output> m</label>
-          <label class="slider-row">1 m down = <input id="climb-down" type="range" min="0" max="30" step="1" value="3"><output for="climb-down"></output> m</label>
-          <label class="slider-row">free below <input id="climb-cut" type="range" min="0" max="10" step="0.5" value="3"><output for="climb-cut"></output> %</label>
-        </div>
-        <label class="row" style="justify-content:flex-start" title="Inside the City of Cape Town, refine heights with the City's 2025 LiDAR terrain model (2 m, ground only). About 2 points per second the first time; cached afterwards.">
-          <input id="use-lidar" type="checkbox" checked> Cape Town LiDAR heights</label>
-      </details>
       <div class="btns tools">
         <button id="undo" title="Undo (Ctrl+Z)">&#x21B6;</button>
         <button id="redo" title="Redo (Ctrl+Y)">&#x21B7;</button>
@@ -68,6 +37,40 @@
 
       <div id="stats" class="stats"></div>
       <div id="calib" class="calib" hidden></div>
+
+      <details id="route-settings" class="fold">
+        <summary>Routing <span id="rs-summary" class="fold-sum"></span></summary>
+        <label class="row">For
+        <select id="profile">
+          <option value="hiking-mountain">Hiking &ndash; mountain</option>
+          <option value="shortest">Any path / track / road (shortest)</option>
+          <option value="trekking">Trekking bike</option>
+          <option value="mtb">Mountain bike</option>
+          <option value="car-fast">Car</option>
+        </select>
+        </label>
+        <label class="row" style="justify-content:flex-start" title="Also route along paths tagged access=private in OpenStreetMap (e.g. paths to club huts). Only use them where you have permission.">
+          <input id="allow-private" type="checkbox"> Allow private paths</label>
+        <label class="row" title="Hardest path grade (SAC scale, from the sac_scale tag in OpenStreetMap) the hiking router may use. Harder paths are still used only when they help; above the limit they are avoided almost at any cost.">Max difficulty
+          <select id="sac-max">
+            <option value="2">T2 mountain hiking</option>
+            <option value="3">T3 demanding mountain (default)</option>
+            <option value="4">T4 alpine hiking</option>
+            <option value="5">T5 demanding alpine</option>
+            <option value="6">T6 difficult alpine (any)</option>
+          </select>
+        </label>
+        <details id="f-climb" class="sub"><summary>Climb penalty</summary>
+        <div class="climb-box" title="BRouter adds 'virtual distance' for climbing: with 10, a route with 20 m less climb wins if it is less than 200 m longer. Gentle slopes under the cut-off are free.">
+          <label><input id="climb-on" type="checkbox"> Penalise climbing</label>
+          <label class="slider-row">1 m up = <input id="climb-up" type="range" min="0" max="50" step="1" value="10"><output for="climb-up"></output> m</label>
+          <label class="slider-row">1 m down = <input id="climb-down" type="range" min="0" max="30" step="1" value="3"><output for="climb-down"></output> m</label>
+          <label class="slider-row">free below <input id="climb-cut" type="range" min="0" max="10" step="0.5" value="3"><output for="climb-cut"></output> %</label>
+        </div>
+        </details>
+        <label class="row" style="justify-content:flex-start" title="Inside the City of Cape Town, refine heights with the City's 2025 LiDAR terrain model (2 m, ground only). About 2 points per second the first time; cached afterwards.">
+          <input id="use-lidar" type="checkbox" checked> Cape Town LiDAR heights</label>
+      </details>
       <details id="time-settings" class="fold">
         <summary>Time estimate <span id="tm-summary" class="fold-sum"></span></summary>
         <label class="row">Method
@@ -78,18 +81,26 @@
             <option value="din">DIN 33466 (vertical speeds)</option>
           </select>
         </label>
+        <details id="f-pace" class="sub" open><summary>Pace</summary>
         <label class="slider-row" title="Walking speed on the flat">Flat speed <input id="tm-flat" type="range" min="2" max="7" step="0.25" value="5"><output for="tm-flat"></output> km/h</label>
         <label class="slider-row" id="tm-climb-row" title="Minutes added on top of the flat walking time for every 100 m of ascent (Naismith: 10). This is extra time, not your climbing speed: fit hikers on good paths are often around 3-6.">Climb <input id="tm-climb" type="range" min="1" max="20" step="0.5" value="10"><output for="tm-climb"></output> min/100m</label>
         <label class="slider-row" id="tm-desc-row" title="Extra minutes for every 100 m of descent on steep ground (steeper than 15 %). 0 = classic Naismith; steep, loose or rough descents with a heavy pack often take +5 to +10">Descent <input id="tm-desc" type="range" min="0" max="20" step="0.5" value="0"><output for="tm-desc"></output> min/100m</label>
         <label class="slider-row" id="tm-up-row" title="Vertical speed going up: metres of height gained per hour (DIN standard 300)">Up <input id="tm-up" type="range" min="150" max="1000" step="10" value="300"><output for="tm-up"></output> m/h &uarr;</label>
         <label class="slider-row" id="tm-down-row" title="Vertical speed going down: metres of height lost per hour (DIN standard 500)">Down <input id="tm-down" type="range" min="200" max="1500" step="10" value="500"><output for="tm-down"></output> m/h &darr;</label>
         <label class="slider-row" title="Multiplies the time: about 1.2-1.3 for a heavy pack or a group, 0.85 for a fast, light day">Pace factor <input id="tm-factor" type="range" min="0.6" max="2" step="0.05" value="1"><output for="tm-factor"></output></label>
+        </details>
+        <details id="f-stops" class="sub"><summary>Stops</summary>
         <label class="slider-row" title="Short stops: catching your breath, waiting for the group, photos. Minutes added per hour of walking">Short rests <input id="tm-rest" type="range" min="0" max="40" step="1" value="0"><output for="tm-rest"></output> min/h</label>
         <label class="slider-row" title="Long stops for the whole day (lunch, a swim, a long wait): a fixed number of minutes">Long stops <input id="tm-stops" type="range" min="0" max="180" step="5" value="0"><output for="tm-stops"></output> min</label>
+        </details>
+        <details id="f-terr" class="sub"><summary>Terrain factors</summary>
         <label class="slider-row" title="Stretches you mark as rough (rocky, overgrown path, scree) take this many times as long. Mark them by selecting a stretch on the profile or points on the map">Rough <input id="tm-rough" type="range" min="1" max="3" step="0.1" value="1.5"><output for="tm-rough"></output></label>
         <label class="slider-row" title="Stretches you mark as bundu bashing (no path, bush) take this many times as long. Mark them by selecting a stretch on the profile or points on the map">Bundu bash <input id="tm-bundu" type="range" min="1" max="6" step="0.1" value="2.5"><output for="tm-bundu"></output></label>
+        </details>
         <button id="tm-calibrate" title="Compare your recorded tracks (GPX with timestamps) with the estimate and fit your own pace">&#x23F1; Calibrate from all recorded tracks</button>
       </details>
+      <div id="day-slot"></div>
+      <div id="ways-slot"></div>
       <details class="fold help"><summary>How to edit</summary><p id="hint" class="hint"></p></details>
     </section>
 
@@ -235,6 +246,7 @@
 <script src="planner/poi.js"></script>
 <script src="planner/sun.js"></script>
 <script src="planner/weather.js"></script>
+<script src="planner/terrain.js"></script>
 <script src="planner/raster.js"></script>
 <script src="planner/warp.js"></script>
 <script src="planner/grid.js"></script>

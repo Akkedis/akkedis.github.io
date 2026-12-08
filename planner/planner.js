@@ -4,7 +4,7 @@
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
-  var Planner_foldedAtStart = [];
+  var Planner_foldedAtStart = [], Planner_openState = {};
   var STORE = 'planner.v1';
   var saved = {};
   try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { saved = {}; }
@@ -397,8 +397,17 @@
     });
     // sections added later start folded if they were folded last time
     Planner_foldedAtStart = folded;
-    var rs = $('route-settings');
-    if (rs) { rs.open = localStorage.getItem('planner.rsOpen') === '1'; rs.addEventListener('toggle', function () { localStorage.setItem('planner.rsOpen', rs.open ? '1' : '0'); }); }
+    // every fold (<details id=...>) in the sidebar remembers whether it was open, also folds the modules add later
+    var OKEY = 'planner.open', opened = {};
+    try { opened = JSON.parse(localStorage.getItem(OKEY)) || {}; } catch (e) { opened = {}; }
+    if (localStorage.getItem('planner.rsOpen') === '1' && opened['route-settings'] === undefined) opened['route-settings'] = true;
+    Planner_openState = opened;
+    document.querySelectorAll('#sidebar details[id]').forEach(function (d) { if (opened[d.id] !== undefined) d.open = opened[d.id]; });
+    $('sidebar').addEventListener('toggle', function (e) {
+      var d = e.target; if (!d.id || d.tagName !== 'DETAILS' || d.dataset.restoring) return;
+      opened[d.id] = d.open;
+      try { localStorage.setItem(OKEY, JSON.stringify(opened)); } catch (e2) { /* ignore */ }
+    }, true);
   })();
 
   // ======================================================================
@@ -2262,7 +2271,7 @@
         var est = Planner.estimate(); if (!est || !isFinite(est[i])) return '';
         var ss = Planner.sunState && Planner.sunState(), sc = ss && ss.prof === prof && ss.cats ? ss.cats[i] : '';
         return (cg.planEst ? '' : ' · ~' + fmtTime(est[i])) + ' at ' + Planner.clockAt(est[i]) +
-          ({ sun: ' ☀', low: ' ☀ low', shade: ' ⛰ shade', dusk: ' twilight', night: ' 🌙 dark' }[sc] || '');
+          ({ sun: ' ☀', low: ' ☀ low', trees: ' 🌳 tree shade', shade: ' ⛰ shade', dusk: ' twilight', night: ' 🌙 dark' }[sc] || '');
       })() +
       (cg.mode === 'effort' ? ' · ' + (cg.ax[i] / 1000).toFixed(1) + ' effort km' : '') +
       (cg.timed || []).map(function (o) {
@@ -3035,6 +3044,8 @@
   Planner.util = { dist: dist, resample: resample, fmtKm: fmtKm, fmtTime: fmtTime, escapeXml: escapeXml, ll: ll, copyText: copyText, $: $ };
   Planner.saved = saved;
   Planner.wasFolded = function (id) { return Planner_foldedAtStart.indexOf(id) >= 0; };
+  /** Was the fold <details id> open last time (def if never toggled)? */
+  Planner.isOpen = function (id, def) { return Planner_openState[id] !== undefined ? Planner_openState[id] : !!def; };
   Planner.persist = persist;
   Planner.profile = function () { return prof; };
   Planner.points = function () { return pts; };
