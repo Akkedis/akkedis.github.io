@@ -296,7 +296,7 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 .day-sun i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 3px; vertical-align: -1px; }
 
 /* ---------- weather ---------- */
-#wx-panel { position: absolute; top: 56px; right: 10px; width: 430px; max-width: calc(100% - 20px); max-height: calc(100% - 300px); min-height: 120px; overflow-y: auto; z-index: 900;
+#wx-panel { position: absolute; top: 56px; right: 10px; width: 540px; max-width: calc(100% - 20px); max-height: calc(100% - 300px); min-height: 120px; overflow-y: auto; z-index: 900;
   background: #fff; border: 1px solid #ccc; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.25); padding: 8px 10px; font-size: 12px; }
 #wx-panel .wx-x { position: absolute; top: 4px; right: 4px; }
 .wx-head { margin: 0 24px 6px 0; font-size: 13px; }
@@ -307,8 +307,6 @@ path.menu-ring { animation: ring-pulse 1s ease-in-out infinite; stroke: #000; }
 .wx-tab tr[data-i]:hover { background: #f5f8ff; }
 .wx-ic { font-size: 16px; }
 .wx-arrow { display: inline-block; margin-right: 2px; color: #1565c0; font-weight: 700; }
-.wx-hrs { display: flex; overflow-x: auto; gap: 2px; padding: 2px 0; }
-.wx-hrs > div { display: flex; flex-direction: column; align-items: center; min-width: 46px; background: #f7f9fc; border-radius: 4px; padding: 3px 2px; gap: 1px; }
 
 /* ---------- terrain overlays ---------- */
 .terrain-box { background: rgba(255,255,255,.94); border-radius: 5px; box-shadow: 0 1px 5px rgba(0,0,0,.3); padding: 5px 8px; font-size: 11px; max-width: 330px; }
@@ -406,3 +404,28 @@ details.sub > summary::before { font-size: 8px; color: #aaa; width: 9px; }
 .wx-badge .r { color: #1565c0; font-weight: 600; }
 .wx-badge .w { color: #e65100; font-weight: 600; }
 .wx-badge .w::before { content: '💨'; font-size: 10px; }
+
+/* bigger, labelled forecast */
+#wx-panel { font-size: 13px; }
+.wx-head { font-size: 14px; }
+.wx-tab td, .wx-tab th { padding: 4px 5px; }
+.wx-tab th { font-size: 12px; }
+.wx-ic { font-size: 22px; line-height: 1; }
+.wx-arrow { font-size: 15px; }
+.wx-hrs-wrap { overflow-x: auto; margin: 4px 0; }
+.wx-hrs { border-collapse: separate; border-spacing: 2px 0; font-size: 13px; }
+.wx-hrs th { position: sticky; left: 0; background: #fff; text-align: left; font-weight: 600; color: #555; font-size: 12px; padding: 3px 6px 3px 0; white-space: nowrap; cursor: help; }
+.wx-hrs td { text-align: center; background: #f5f8fc; padding: 3px 4px; min-width: 50px; white-space: nowrap; }
+.wx-hrs tr:first-child td { border-radius: 5px 5px 0 0; }
+.wx-hrs tr:last-child td { border-radius: 0 0 5px 5px; }
+.wx-hrs .wh-time { font-weight: 600; color: #333; }
+.wx-hrs .wh-sky { font-size: 24px; line-height: 1.1; }
+.wx-hrs .wh-temp { font-size: 15px; font-weight: 700; }
+.wx-hrs small { display: block; font-size: 10.5px; color: #666; }
+.wx-hrs .wh-wind b { font-size: 13px; }
+/* route table, profile badges: bigger icons */
+.wx-sec td:nth-child(3) { font-size: 17px; line-height: 1; }
+.wx-sec { font-size: 12px; }
+.wx-badge div { font-size: 12.5px; padding: 2px 7px; }
+.wx-badge div b { font-size: 12px; }
+.wx-badge .ic { font-size: 16px; vertical-align: -2px; }

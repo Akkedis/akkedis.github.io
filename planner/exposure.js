@@ -205,10 +205,10 @@
         sw += '<rect x="' + x0.toFixed(1) + '" y="' + (ctx.top + 6) + '" width="' + Math.max(0.5, x1 - x0).toFixed(1) + '" height="5" fill="' + rainCol(sn.rain) + '"><title>' + hhmm(sn.t0) + '–' + hhmm(sn.t1) + ': ' + w[1] + ', ' +
           Math.round(sn.tMax) + '°, rain ' + Math.round(sn.rain) + '%, wind ' + Math.round(sn.mean) + '/' + Math.round(sn.gust) + ' km/h from ' + compass(sn.dir) + '</title></rect>' +
           '<line x1="' + x0.toFixed(1) + '" x2="' + x0.toFixed(1) + '" y1="' + (ctx.top + 6) + '" y2="' + (ctx.top + ctx.h) + '" stroke="#1565c0" stroke-opacity="0.18"/>';
-        if (x0 - lastX >= 58 && x0 < ctx.left + ctx.width - 30) {
-          sw += '<text x="' + (x0 + 2).toFixed(1) + '" y="' + (ctx.top + 27) + '" font-size="11" fill="#0d47a1" stroke="#fff" stroke-width="3" paint-order="stroke"><tspan font-size="13">' + w[0] + '</tspan> ' + Math.round(sn.tMax) + '°' +
+        if (x0 - lastX >= 72 && x0 < ctx.left + ctx.width - 40) {
+          sw += '<text x="' + (x0 + 2).toFixed(1) + '" y="' + (ctx.top + 29) + '" font-size="12.5" fill="#0d47a1" stroke="#fff" stroke-width="3" paint-order="stroke"><tspan font-size="17">' + w[0] + '</tspan> ' + Math.round(sn.tMax) + '°' +
             (sn.rain >= 20 ? ' <tspan fill="#1565c0">' + Math.round(sn.rain) + '%</tspan>' : '') + '</text>' +
-            '<text x="' + (x0 + 2).toFixed(1) + '" y="' + (ctx.top + 39) + '" font-size="9.5" fill="#5c6bc0" stroke="#fff" stroke-width="3" paint-order="stroke">' + hhmm(sn.t0) + '</text>';
+            '<text x="' + (x0 + 2).toFixed(1) + '" y="' + (ctx.top + 42) + '" font-size="10.5" fill="#5c6bc0" stroke="#fff" stroke-width="3" paint-order="stroke">' + hhmm(sn.t0) + '</text>';
           lastX = x0;
         }
       });
@@ -236,7 +236,7 @@
       lastPt = pt;
       var w = sky(sn.code);
       L.marker(q, { interactive: true, keyboard: false, zIndexOffset: 200, icon: L.divIcon({ className: 'wx-badge', iconSize: null, iconAnchor: [0, 30],
-        html: '<div><b>' + hhmm(sn.t0) + '</b> ' + w[0] + ' ' + Math.round(sn.tMax) + '°' + (sn.rain >= 20 ? ' <span class="r">' + Math.round(sn.rain) + '%</span>' : '') +
+        html: '<div><b>' + hhmm(sn.t0) + '</b> <span class="ic">' + w[0] + '</span> ' + Math.round(sn.tMax) + '°' + (sn.rain >= 20 ? ' <span class="r">' + Math.round(sn.rain) + '%</span>' : '') +
           (sn.gust >= 30 ? ' <span class="w">' + Math.round(sn.gust) + '</span>' : '') + '</div>' }) })
         .bindTooltip(w[1] + ', ' + Math.round(sn.tMax) + '° (feels ' + Math.round(sn.feels) + '°), rain ' + Math.round(sn.rain) + '%, wind ' + Math.round(sn.mean) + ' gusting ' + Math.round(sn.gust) + ' km/h from ' + compass(sn.dir))
         .addTo(badges);

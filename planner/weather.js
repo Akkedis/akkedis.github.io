@@ -107,17 +107,24 @@
       };
     });
   }
+  /** The hours of one day as a table: a row for each value, with labels on the left. */
   function hoursHtml(js, dayIdx) {
-    var hz = js.hourly, out = '<div class="wx-hrs">';
-    for (var k = dayIdx * 24 + 5; k < dayIdx * 24 + 22 && k < hz.time.length; k += 2) {
-      var w = wx(hz.weather_code[k]);
-      out += '<div><span class="hint">' + hz.time[k].slice(11, 16) + '</span><span title="' + w[1] + '">' + w[0] + '</span><b>' + Math.round(hz.temperature_2m[k]) + '°</b>' +
-        '<span class="hint" title="Feels like">' + Math.round(hz.apparent_temperature[k]) + '°</span>' +
-        '<span>' + (hz.precipitation_probability[k] != null ? hz.precipitation_probability[k] + '%' : '') + '</span>' +
-        '<span>' + windArrow(hz.wind_direction_10m[k]) + Math.round(hz.wind_speed_10m[k]) + '<span class="hint">/' + Math.round(hz.wind_gusts_10m[k]) + '</span></span>' +
-        '<span class="hint" title="Cloud cover">☁' + hz.cloud_cover[k] + '%</span></div>';
-    }
-    return out + '</div>';
+    var hz = js.hourly, ks = [];
+    for (var k = dayIdx * 24 + 5; k < dayIdx * 24 + 22 && k < hz.time.length; k += 2) ks.push(k);
+    var rainBg = function (p) { return p >= 70 ? '#90caf9' : p >= 40 ? '#bbdefb' : p >= 20 ? '#e3f2fd' : ''; };
+    var row = function (label, title, cell, cls) {
+      return '<tr' + (cls ? ' class="' + cls + '"' : '') + '><th title="' + title + '">' + label + '</th>' + ks.map(cell).join('') + '</tr>';
+    };
+    return '<div class="wx-hrs-wrap"><table class="wx-hrs">' +
+      row('Time', 'Local time at this spot', function (k) { return '<td class="wh-time">' + hz.time[k].slice(11, 16) + '</td>'; }) +
+      row('Sky', 'The forecast weather (hover an icon for words)', function (k) { var w = wx(hz.weather_code[k]); return '<td class="wh-sky" title="' + w[1] + '">' + w[0] + '</td>'; }) +
+      row('Temp', 'Air temperature, °C, at this height', function (k) { return '<td class="wh-temp">' + Math.round(hz.temperature_2m[k]) + '°</td>'; }) +
+      row('Feels', 'Feels like, °C: colder with wind, warmer with sun and humidity', function (k) { return '<td>' + Math.round(hz.apparent_temperature[k]) + '°</td>'; }) +
+      row('Rain', 'Chance of rain in that hour', function (k) { var p = hz.precipitation_probability[k]; return '<td style="background:' + rainBg(p || 0) + '">' + (p != null ? p + '%' : '') + (hz.precipitation[k] >= 0.1 ? '<small>' + hz.precipitation[k].toFixed(1) + ' mm</small>' : '') + '</td>'; }) +
+      row('Wind', 'Wind in km/h: average / gusts. The arrow points where the wind blows to (hover it: where it comes from)', function (k) {
+        return '<td class="wh-wind">' + windArrow(hz.wind_direction_10m[k]) + '<b>' + Math.round(hz.wind_speed_10m[k]) + '</b><small>gust ' + Math.round(hz.wind_gusts_10m[k]) + '</small></td>'; }) +
+      row('Cloud', 'Cloud cover: how much of the sky is covered', function (k) { return '<td>' + hz.cloud_cover[k] + '%</td>'; }) +
+      '</table></div>';
   }
 
   /** Along the line: start, high point and finish at the hour you will be there (planned start time). */
