@@ -43,8 +43,8 @@
     var last = sc.t[sc.t.length - 1];
     if ((last - Date.now()) / 864e5 > 15.9) { state = { prof: prof, key: key, status: 'The walk is more than 16 days away: no forecast yet.' }; render(); P.redraw(); return; }
     if (last < Date.now() - 864e5) { state = { prof: prof, key: key, status: 'The start time is in the past: set a start time to see the forecast.' }; render(); P.redraw(); return; }
-    // forecast spots: about every 3 km (at most 8), plus the high point
-    var n = prof.p.length, total = prof.d[n - 1], every = Math.max(3000, total / 7), spots = [0], hiI = 0;
+    // forecast spots: about every 5 km (at most 6), plus the high point (they snap to a ~2 km grid and are shared)
+    var n = prof.p.length, total = prof.d[n - 1], every = Math.max(5000, total / 5), spots = [0], hiI = 0;
     for (var i = 1; i < n; i++) { if (prof.d[i] - prof.d[spots[spots.length - 1]] >= every) spots.push(i); if (prof.e[i] > prof.e[hiI]) hiI = i; }
     if (spots.indexOf(n - 1) < 0) spots.push(n - 1);
     if (spots.indexOf(hiI) < 0) { spots.push(hiI); spots.sort(function (a, b) { return a - b; }); }
@@ -54,7 +54,8 @@
     prof.p.forEach(function (q) { s0 = Math.min(s0, q[0]); n0 = Math.max(n0, q[0]); w0 = Math.min(w0, q[1]); e0 = Math.max(e0, q[1]); });
     var pad = 0.02;
     for (var la = s0 - pad; la <= n0 + pad + 0.02; la += 0.02) for (var ln = w0 - pad; ln <= e0 + pad + 0.02; ln += 0.02) grid.push([la, ln]);
-    Promise.all([Promise.all(spots.map(function (i) { return P.forecast(prof.p[i][0], prof.p[i][1], prof.e[i]); })),
+    var needDays = Math.ceil((last - Date.now()) / 864e5) + 1;
+    Promise.all([Promise.all(spots.map(function (i) { return P.forecast(prof.p[i][0], prof.p[i][1], prof.e[i], { lite: true, days: needDays }); })),
                  P.elevation.load(grid.length > 900 ? prof.p.filter(function (_, k) { return k % 20 === 0; }) : grid)]).then(function (res) {
       if (state.token !== token || prof !== P.profile()) return;
       var fc = res[0], wind = new Array(n), uv = new Array(n), detail = new Array(n), sunSt = P.sunState && P.sunState(), cats = sunSt && sunSt.prof === prof ? sunSt.cats : null;
@@ -247,6 +248,9 @@
   function update() { clearTimeout(timer); timer = setTimeout(analyse, 900); }
   P.on('profile', update); P.on('timecfg', update); P.on('startchange', update); P.on('waypoints', update);
   // the sun & shade analysis finishing changes the UV in shade: run again once it is there
+  P.on('wxbusy', function (secs) {
+    if (!state.wind && state.prof) { state.status = 'Open-Meteo is busy (too many requests): trying again in ' + secs + ' s…'; render(); }
+  });
   P.on('sunshade', function () { if (state.wind) { state.key = ''; update(); } });
   P.exposure = { state: function () { return state; } };
 })();

@@ -15,17 +15,49 @@
   function compass(deg) { return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((deg % 360) + 360) % 360 / 45) % 8]; }
   function windArrow(deg) { return '<span class="wx-arrow" style="transform:rotate(' + Math.round(deg + 180) + 'deg)" title="from ' + compass(deg) + '">↑</span>'; }
 
-  var cache = {};
-  function forecast(lat, lng, ele) {
-    var key = lat.toFixed(3) + ',' + lng.toFixed(3) + ',' + (ele === null || ele === undefined ? '' : Math.round(ele));
-    if (cache[key] && Date.now() - cache[key].t < 30 * 60000) return cache[key].p;
-    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat.toFixed(4) + '&longitude=' + lng.toFixed(4) +
-      (ele === null || ele === undefined || isNaN(ele) ? '' : '&elevation=' + Math.round(ele)) +
-      '&timezone=auto&forecast_days=16&wind_speed_unit=kmh' +
-      '&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,' +
-      'wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max,sunrise,sunset' +
-      '&hourly=temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,relative_humidity_2m,uv_index';
-    var p = fetch(url).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+  // ---------------- forecasts: light, shared, queued, cached (Open-Meteo's free service limits how often it may be asked) ----------------
+  var cache = {}, LSKEY = 'planner.wx', TTL = 60 * 60000, queue = Promise.resolve(), coolUntil = 0;
+  var stored = {}; try { stored = JSON.parse(localStorage.getItem(LSKEY)) || {}; } catch (e) { stored = {}; }
+  function keep(key, js) {
+    stored[key] = { t: Date.now(), js: js };
+    var keys = Object.keys(stored).sort(function (x, y) { return stored[y].t - stored[x].t; });
+    keys.slice(20).forEach(function (k) { delete stored[k]; });                // at most 20 forecasts kept
+    try { localStorage.setItem(LSKEY, JSON.stringify(stored)); } catch (e) { stored = {}; try { localStorage.removeItem(LSKEY); } catch (e2) { /* ignore */ } }
+  }
+  var HOURLY_LITE = 'temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,wind_direction_10m,uv_index';
+  /** Forecast for a spot. opts.lite: hourly values only (along the route); opts.days: days needed (default 16).
+      Spots snap to a ~2 km grid and heights to 25 m, so nearby requests share one forecast. */
+  function forecast(lat, lng, ele, opts) {
+    opts = opts || {};
+    var la = Math.round(lat / 0.02) * 0.02, ln = Math.round(lng / 0.02) * 0.02, el = ele === null || ele === undefined || isNaN(ele) ? null : Math.round(ele / 25) * 25;
+    var need = opts.days || 16, days = need <= 3 ? 3 : need <= 7 ? 7 : 16, lite = !!opts.lite;     // a few fixed lengths, so forecasts are shared
+    var base = la.toFixed(2) + ',' + ln.toFixed(2) + ',' + (el === null ? '' : el), key = base + (lite ? ',L' + days : ',F');
+    // a longer forecast (or the full one) also answers the question
+    var answers = lite ? [3, 7, 16].filter(function (d) { return d >= days; }).map(function (d) { return base + ',L' + d; }).concat([base + ',F']) : [key];
+    for (var a = 0; a < answers.length; a++) {
+      var k = answers[a];
+      if (!cache[k] && stored[k] && Date.now() - stored[k].t < TTL) cache[k] = { t: stored[k].t, p: Promise.resolve(stored[k].js) };
+      if (cache[k] && Date.now() - cache[k].t < TTL) return cache[k].p;
+    }
+    var url = 'https://api.open-meteo.com/v1/forecast?latitude=' + la.toFixed(2) + '&longitude=' + ln.toFixed(2) +
+      (el === null ? '' : '&elevation=' + el) + '&timezone=auto&wind_speed_unit=kmh&forecast_days=' + (lite ? days : 16) +
+      (lite ? '&hourly=' + HOURLY_LITE :
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,precipitation_sum,precipitation_probability_max,' +
+        'wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max,sunrise,sunset&hourly=' + HOURLY_LITE + ',relative_humidity_2m');
+    function attempt(tries) {
+      // one request at a time, a little apart; after a "too many requests" everyone waits
+      queue = queue.then(function () { var wait = Math.max(250, coolUntil - Date.now()); return new Promise(function (r) { setTimeout(r, wait); }); });
+      return queue.then(function () { return fetch(url); }).then(function (r) {
+        if (r.status === 429 && tries < 3) {
+          var secs = [30, 60, 120][tries]; coolUntil = Date.now() + secs * 1000;
+          P.emit('wxbusy', secs);
+          return attempt(tries + 1);
+        }
+        if (!r.ok) throw new Error(r.status === 429 ? 'Open-Meteo is busy (too many requests): try again in a few minutes' : 'HTTP ' + r.status);
+        return r.json();
+      });
+    }
+    var p = attempt(0).then(function (js) { keep(key, js); return js; });
     cache[key] = { t: Date.now(), p: p };
     p.catch(function () { delete cache[key]; });
     return p;
@@ -110,7 +142,8 @@
     var days = (st - Date.now()) / 864e5;
     open('<div class="wx-head"><b>Weather along the line</b><span class="hint"> · loading…</span></div>');
     if ((lastT - Date.now()) / 864e5 > 15.9) { open('<div class="wx-head"><b>Weather along the line</b></div><p class="hint">The start (' + st.toLocaleDateString() + ') is more than 16 days away: no forecast yet.</p>'); return; }
-    Promise.all(spots.map(function (s) { var q = prof.p[s.i]; return forecast(q[0], q[1], prof.e[s.i]); })).then(function (all) {
+    var needDays = Math.ceil((lastT - Date.now()) / 864e5) + 1;
+    Promise.all(spots.map(function (s) { var q = prof.p[s.i]; return forecast(q[0], q[1], prof.e[s.i], { lite: true, days: needDays }); })).then(function (all) {
       var rows = '', worst = { gust: 0, rain: 0, tmin: 99, tmax: -99 };
       spots.forEach(function (s, k) {
         var js = all[k], at = atTime(s), hi = hourIndex(js, at), hz = js.hourly;
@@ -129,7 +162,7 @@
       if (worst.rain >= 60) warn.push('rain likely');
       if (worst.tmin <= 3) warn.push('cold (feels ' + Math.round(worst.tmin) + '°)');
       if (worst.tmax >= 32) warn.push('hot (' + Math.round(worst.tmax) + '°): carry extra water');
-      var d0 = all[0].daily, di = d0.time.indexOf(new Date(st.getTime() + all[0].utc_offset_seconds * 1000).toISOString().slice(0, 10));
+      var d0 = all[0].daily || { time: [] }, di = d0.time.indexOf(new Date(st.getTime() + all[0].utc_offset_seconds * 1000).toISOString().slice(0, 10));
       open('<div class="wx-head"><b>Weather along the line</b><span class="hint"> · ' + st.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + ', start ' + P.clockAt(0) + '</span></div>' +
         (warn.length ? '<div class="day-warn">⚠ ' + warn.join(' · ') + '</div>' : '') +
         '<table class="wx-tab"><thead><tr><th>Where, when</th><th></th><th>Temp</th><th>Rain</th><th>Wind km/h</th><th>Cloud</th></tr></thead><tbody>' + rows + '</tbody></table>' +
