@@ -393,3 +393,16 @@ details.sub > summary::before { font-size: 8px; color: #aaa; width: 9px; }
 .km-tag b { display: flex; align-items: center; justify-content: center; height: 14px; min-width: 16px; padding: 0 3px; border-radius: 7px;
   color: #fff; font: 700 9.5px/1 system-ui, -apple-system, "Segoe UI", sans-serif; border: 1.5px solid #fff; box-shadow: 0 0 0 0.5px rgba(0,0,0,.35), 0 1px 2px rgba(0,0,0,.3); box-sizing: border-box; }
 .dir-chev svg { display: block; }
+
+/* weather along the route: one row per hour, badges on the map */
+.wx-sec { width: 100%; border-collapse: collapse; font-size: 11.5px; margin: 3px 0; }
+.wx-sec th { text-align: left; font-weight: 600; color: #777; font-size: 10.5px; border-bottom: 1px solid #ddd; padding: 1px 2px; }
+.wx-sec td { padding: 2px 2px; border-bottom: 1px solid #f0f0f0; white-space: nowrap; }
+.wx-sec tr[data-s] { cursor: pointer; }
+.wx-sec tr[data-s]:hover td { background: #e3f2fd !important; }
+.wx-sec tr.wx-bad td:first-child { border-left: 3px solid #c62828; }
+.wx-badge div { background: rgba(255,255,255,.95); border: 1px solid #90caf9; border-radius: 9px; padding: 1px 6px; font: 11px system-ui, sans-serif; white-space: nowrap;
+  box-shadow: 0 1px 3px rgba(0,0,0,.3); transform: translate(-50%, 0); }
+.wx-badge .r { color: #1565c0; font-weight: 600; }
+.wx-badge .w { color: #e65100; font-weight: 600; }
+.wx-badge .w::before { content: '💨'; font-size: 10px; }

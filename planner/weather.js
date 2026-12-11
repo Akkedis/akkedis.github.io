@@ -143,6 +143,8 @@
   P.weather = weatherAt;
   P.forecast = forecast;
   P.forecastHour = hourIndex;
+  P.wxCode = wx;
+  P.windArrow = windArrow;
   P.weatherRoute = weatherRoute;
   P.menuItems.push(function (ll) { return [{ label: 'Weather forecast here', icon: '☁', action: function () { weatherAt([ll.lat, ll.lng], ll.lat.toFixed(4) + ', ' + ll.lng.toFixed(4)); } }]; });
   // a button next to the start time
